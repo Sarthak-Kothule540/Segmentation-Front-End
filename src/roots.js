@@ -39,11 +39,18 @@ const LOFT_RELAX = 15; // smoothing passes for that band
 const EDGE_SMOOTH_MM = 1.0; // the crown is smoothed this far in from its open edge, so it blends into the new parts (0 = crown kept exactly as it is)
 const JOINT_SMOOTH_MM = 1.5; // where the crown meets the new parts (band, IPR fill), both sides are smoothed together this far (0 = off)
 const JOINT_SMOOTH_PASSES = 120; // how strongly that strip is smoothed
+const ADD_ROOT = false; // false = no root: only the crown + its IPR fill (the crown stays open at the bottom, like the scan); true = crown + root, closed
 const SEAM_MM = 1.2; // where the IPR fill meets the crown, this narrow strip is smoothed extra, so no border line shows (0 = off)
 const SEAM_PASSES = 80; // how strongly
 const SEPARATE_TEETH = false; // true = push the new parts of touching teeth apart (off for now: it left streaks in the IPR fill)
+// when the teeth are slightly apart (final position) the open edge no longer comes within CONTACT_MM of
+// the next crown. Then the IPR region is the edge points up to `band` mm further from the next crown
+// than the closest edge point, and never more than `max` mm away. The widest setting that gives a
+// clean patch is used (a wide setting can make a flap on a back tooth; then a narrower one is tried).
+const IPR_REACH = [{ band: 1.5, max: 3 }, { band: 1.0, max: 2 }, { band: 0.6, max: 1.5 }];
+let IPR_BAND = IPR_REACH[0].band, IPR_REACH_MAX = IPR_REACH[0].max;
 const CONTACT_MM = 0.25; // the IPR region: the part of the crown edge this close to the next crown (where the two crowns touch)
-const CONTACT_SHARE = 0.5; // a side opening less than this much in contact with the next crown (moved teeth) is filled whole, by the height rule
+const CONTACT_SHARE = 0; // 0 = only the IPR region is filled. (>0: a side opening less than this much in contact with the next crown was filled whole, by the height rule)
 const RETRY_JOIN_AT = [0.58, 0.5, 0.42]; // if the root cannot start cleanly after that, the openings are filled from these heights instead
 const NORMAL_MM = 0.1; // the crown's surface direction at its edge is measured over this distance
 const ACROSS_SMOOTH = 80; // how much the crown slope at the IPR edge is evened out along the edge (more = the fill ignores small wiggles, but meets the crown less exactly)
@@ -849,8 +856,7 @@ function closeSides(geo, axis, joinH, neighbours = null, only = null) {
   let weakRuns = 0, addedRuns = 0;
   const high = ids.map((id) => H(id) < joinH - 0.05);
   if (!above) {
-    above = high;
-    iprBy = `above ${Math.round(JOIN_AT * 100)}%`;
+    return geo; // no IPR region (this crown touches no neighbour): nothing is filled
   } else {
     // a side opening that hardly touches the next crown (moved teeth no longer touch where the
     // scan was open) is still filled whole, by the height rule; else the band would have to cover
@@ -952,17 +958,36 @@ function closeSides(geo, axis, joinH, neighbours = null, only = null) {
 // which edge points (ids, in order round the edge) lie within CONTACT_MM of a neighbouring crown.
 // Small gaps in a contact stretch are closed and very short stretches dropped. Returns null when
 // there are no neighbours or no contact stretch.
+let contactCache = new WeakMap(); // neighbour crown -> edge distances, reused between the reach tries
 function contactRuns(ids, pos, neighbours) {
   if (!neighbours || !neighbours.length) return null;
   const n = ids.length;
-  const cell = 1;
-  const grid = new Map();
-  const key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
-  const tris = [];
+  const REACH = IPR_REACH[0].max; // distances are measured once to the widest reach and reused for the narrower tries
+  const cell = REACH;
   const edgeBox = new THREE.Box3();
   for (const id of ids) edgeBox.expandByPoint(new THREE.Vector3(pos[id * 3], pos[id * 3 + 1], pos[id * 3 + 2]));
-  edgeBox.expandByScalar(CONTACT_MM + 0.01);
+  edgeBox.expandByScalar(REACH + 0.01);
+  const key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  const p = new THREE.Vector3(), cp = new THREE.Vector3();
+  const near = new Array(n).fill(false);
+  let any = false;
+  // each neighbour on its own: the edge points facing it. When the teeth are moved slightly apart
+  // (final position), the open edge no longer comes within CONTACT_MM of the next crown, so the
+  // reach grows to the edge's closest distance + IPR_BAND (at most IPR_REACH_MAX)
+  const idKey = `${n}:${ids[0]}:${pos[ids[0] * 3]}:${ids[n >> 1]}`;
   for (const g of neighbours) {
+    if (!contactCache.has(g)) contactCache.set(g, new Map());
+    const cache = contactCache.get(g);
+    let dist = cache.get(idKey);
+    if (!dist) { dist = edgeDistances(g); cache.set(idKey, dist); }
+    const dmin = Math.min(...dist);
+    if (!(dmin < IPR_REACH_MAX)) continue;
+    const reach = Math.min(IPR_REACH_MAX, Math.max(CONTACT_MM, dmin + IPR_BAND));
+    dist.forEach((d, i) => { if (d < reach) { near[i] = true; any = true; } });
+  }
+  function edgeDistances(g) {
+    const grid = new Map();
+    const tris = [];
     const P = g.attributes.position;
     const ix = g.index ? g.index.array : null;
     const count = ix ? ix.length : P.count;
@@ -972,10 +997,9 @@ function contactRuns(ids, pos, neighbours) {
       const c = new THREE.Vector3().fromBufferAttribute(P, ix ? ix[t + 2] : t + 2);
       const box = new THREE.Box3().setFromPoints([a, b, c]);
       if (!box.intersectsBox(edgeBox)) continue;
-      const tri = new THREE.Triangle(a, b, c);
       const k = tris.length;
-      tris.push(tri);
-      box.expandByScalar(CONTACT_MM);
+      tris.push(new THREE.Triangle(a, b, c));
+      box.expandByScalar(REACH);
       for (let x = Math.floor(box.min.x / cell); x <= Math.floor(box.max.x / cell); x++)
         for (let y = Math.floor(box.min.y / cell); y <= Math.floor(box.max.y / cell); y++)
           for (let z = Math.floor(box.min.z / cell); z <= Math.floor(box.max.z / cell); z++) {
@@ -984,17 +1008,19 @@ function contactRuns(ids, pos, neighbours) {
             grid.get(kk).push(k);
           }
     }
+    if (!tris.length) return ids.map(() => Infinity);
+    return ids.map((id) => {
+      p.set(pos[id * 3], pos[id * 3 + 1], pos[id * 3 + 2]);
+      let best = Infinity;
+      for (const k of grid.get(key(p.x, p.y, p.z)) || []) {
+        tris[k].closestPointToPoint(p, cp);
+        const d = cp.distanceToSquared(p);
+        if (d < best) best = d;
+      }
+      return Math.sqrt(best);
+    });
   }
-  if (!tris.length) return null;
-  const p = new THREE.Vector3(), cp = new THREE.Vector3();
-  const near = ids.map((id) => {
-    p.set(pos[id * 3], pos[id * 3 + 1], pos[id * 3 + 2]);
-    for (const k of grid.get(key(p.x, p.y, p.z)) || []) {
-      tris[k].closestPointToPoint(p, cp);
-      if (cp.distanceToSquared(p) < CONTACT_MM * CONTACT_MM) return true;
-    }
-    return false;
-  });
+  if (!any) return null;
   // close gaps of up to GAP points inside a contact stretch, then drop stretches shorter than MIN
   const GAP = 4, MIN = 8;
   const runs = (mask, want) => {
@@ -2394,16 +2420,833 @@ function smoothJoint(it, mm) {
   });
 }
 
+// ---------- the IPR patch, rebuilt: proper triangles + smooth fairing into the crown (no root mode) ----------
+const PATCH_REBUILD = true; // true = the IPR patch is rebuilt with even triangles and faired smooth into the crown
+const CONTACT_FLUSH = false; // true = touching teeth are moved to meet on one contact surface (set aside for now)
+const PATCH_FAIR_MM = 0.8; // the crown is evened out this far from the patch (takes out its curled rim there)
+const PATCH_FAIR_PASSES = 400; // how strongly the patch and that strip are faired (smooth, curvature carried on)
+
+// is p inside the circle through a, b, c (2D, a b c counter-clockwise)?
+function inCircle(a, b, c, p) {
+  const ax = a[0] - p[0], ay = a[1] - p[1], bx = b[0] - p[0], by = b[1] - p[1], cx = c[0] - p[0], cy = c[1] - p[1];
+  return (ax * ax + ay * ay) * (bx * cy - cx * by) - (bx * bx + by * by) * (ax * cy - cx * ay) + (cx * cx + cy * cy) * (ax * by - bx * ay) > 1e-12;
+}
+const cross2 = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+
+// fills a counter-clockwise 2D polygon (indices into pts) with evenly sized triangles of about h.
+// Returns triangles (counter-clockwise) over pts, to which new inner points are added.
+function fillPolygon2D(pts, poly, h, forbidden = () => false) {
+  // 1. ear clipping
+  const idx = poly.slice(), tris = [];
+  let guard = 0;
+  while (idx.length > 3 && guard++ < 20000) {
+    let best = -1, bestQ = -Infinity;
+    for (let k = 0; k < idx.length; k++) {
+      const a = pts[idx[(k - 1 + idx.length) % idx.length]], b = pts[idx[k]], c = pts[idx[(k + 1) % idx.length]];
+      if (cross2(a, b, c) <= 1e-12) continue; // not convex here
+      if (forbidden(idx[(k - 1 + idx.length) % idx.length], idx[(k + 1) % idx.length])) continue; // that edge is already in the crown
+      let inside = false;
+      for (let m = 0; m < idx.length && !inside; m++) {
+        if (m === k || m === (k - 1 + idx.length) % idx.length || m === (k + 1) % idx.length) continue;
+        const p = pts[idx[m]];
+        if (cross2(a, b, p) >= 0 && cross2(b, c, p) >= 0 && cross2(c, a, p) >= 0) inside = true;
+      }
+      if (inside) continue;
+      // prefer well-shaped ears
+      const la = Math.hypot(b[0] - c[0], b[1] - c[1]), lb = Math.hypot(a[0] - c[0], a[1] - c[1]), lc = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const q = cross2(a, b, c) / (la * la + lb * lb + lc * lc);
+      if (q > bestQ) { bestQ = q; best = k; }
+    }
+    if (best < 0) return null; // not a simple polygon from this side
+    const k = best;
+    tris.push([idx[(k - 1 + idx.length) % idx.length], idx[k], idx[(k + 1) % idx.length]]);
+    idx.splice(k, 1);
+  }
+  if (idx.length === 3) tris.push([idx[0], idx[1], idx[2]]);
+  if (tris.some((t) => cross2(pts[t[0]], pts[t[1]], pts[t[2]]) <= 1e-12)) return null; // folded from this side
+  // the outline must not cross itself seen from this side
+  for (let a = 0; a < poly.length; a++) for (let b = a + 2; b < poly.length; b++) {
+    if (a === 0 && b === poly.length - 1) continue;
+    const p1 = pts[poly[a]], p2 = pts[poly[(a + 1) % poly.length]], q1 = pts[poly[b]], q2 = pts[poly[(b + 1) % poly.length]];
+    if (cross2(p1, p2, q1) * cross2(p1, p2, q2) < 0 && cross2(q1, q2, p1) * cross2(q1, q2, p2) < 0) return null;
+  }
+  const fixedEdge = new Set();
+  const ek = (a, b) => (a < b ? a + "," + b : b + "," + a);
+  for (let k = 0; k < poly.length; k++) fixedEdge.add(ek(poly[k], poly[(k + 1) % poly.length]));
+  const edgeTris = () => {
+    const m = new Map();
+    tris.forEach((t, ti) => { if (!t) return; for (let q = 0; q < 3; q++) { const k = ek(t[q], t[(q + 1) % 3]); if (!m.has(k)) m.set(k, []); m.get(k).push(ti); } });
+    return m;
+  };
+  // 2. flips toward Delaunay (the boundary stays)
+  const flipAll = () => {
+    for (let it = 0; it < 30; it++) {
+      let flipped = 0;
+      const m = edgeTris();
+      for (const [k, list] of m) {
+        if (list.length !== 2 || fixedEdge.has(k)) continue;
+        const [t1, t2] = list;
+        if (!tris[t1] || !tris[t2]) continue;
+        const [a, b] = k.split(",").map(Number);
+        const c = tris[t1].find((v) => v !== a && v !== b), d = tris[t2].find((v) => v !== a && v !== b);
+        // orient: t1 = (x, y, c) ccw with edge x->y
+        const T1 = tris[t1];
+        const i = T1.indexOf(c);
+        const x = T1[(i + 1) % 3], y = T1[(i + 2) % 3];
+        if (!inCircle(pts[x], pts[y], pts[c], pts[d])) continue;
+        // new triangles (c, x, d) and (c, d, y) must both be counter-clockwise (convex quad)
+        if (cross2(pts[c], pts[x], pts[d]) <= 1e-12 || cross2(pts[c], pts[d], pts[y]) <= 1e-12) continue;
+        tris[t1] = [c, x, d];
+        tris[t2] = [c, d, y];
+        flipped++;
+        break; // the edge map is stale now
+      }
+      if (!flipped) break;
+    }
+  };
+  const flipPass = () => { for (let r = 0; r < 200; r++) { const before = JSON.stringify(tris.length); flipAllOnce(); if (!lastFlips) break; } };
+  let lastFlips = 0;
+  const flipAllOnce = () => {
+    lastFlips = 0;
+    const m = edgeTris();
+    const done = new Set();
+    for (const [k, list] of m) {
+      if (list.length !== 2 || fixedEdge.has(k)) continue;
+      const [t1, t2] = list;
+      if (done.has(t1) || done.has(t2)) continue;
+      const [a, b] = k.split(",").map(Number);
+      const T1 = tris[t1], T2 = tris[t2];
+      const c = T1.find((v) => v !== a && v !== b), d = T2.find((v) => v !== a && v !== b);
+      if (c === undefined || d === undefined || c === d) continue;
+      const i = T1.indexOf(c);
+      const x = T1[(i + 1) % 3], y = T1[(i + 2) % 3];
+      if (!inCircle(pts[x], pts[y], pts[c], pts[d])) continue;
+      if (cross2(pts[c], pts[x], pts[d]) <= 1e-12 || cross2(pts[c], pts[d], pts[y]) <= 1e-12) continue;
+      if (forbidden(c, d)) continue;
+      tris[t1] = [c, x, d];
+      tris[t2] = [c, d, y];
+      done.add(t1); done.add(t2);
+      lastFlips++;
+    }
+  };
+  flipPass();
+  // 3. split long inner edges (at their middle) until all are about h
+  let area2 = 0;
+  for (let k = 0; k < poly.length; k++) area2 += cross2([0, 0], pts[poly[k]], pts[poly[(k + 1) % poly.length]]);
+  const maxPts = poly.length + Math.ceil(3 * (area2 / 2) / (0.43 * h * h)) + 50;
+  // all long edges are split in one round (longest first, each triangle at most once a round),
+  // then flipped; one edge at a time was far too slow in the browser
+  for (let round = 0; round < 60; round++) {
+    if (pts.length > maxPts) return null;
+    const m = edgeTris();
+    const cand = [];
+    for (const [k, list] of m) {
+      if (list.length !== 2 || fixedEdge.has(k)) continue;
+      const c = k.indexOf(",");
+      const a = +k.slice(0, c), b = +k.slice(c + 1);
+      const L = Math.hypot(pts[a][0] - pts[b][0], pts[a][1] - pts[b][1]);
+      if (L > 1.4 * h) cand.push([L, a, b, list]);
+    }
+    if (!cand.length) break;
+    cand.sort((u, v) => v[0] - u[0]);
+    const used = new Set();
+    for (const [, a, b, list] of cand) {
+      if (used.has(list[0]) || used.has(list[1])) continue;
+      if (pts.length > maxPts) return null;
+      const mid = pts.length;
+      pts.push([(pts[a][0] + pts[b][0]) / 2, (pts[a][1] + pts[b][1]) / 2]);
+      for (const ti of list) {
+        const T = tris[ti];
+        const c = T.find((v) => v !== a && v !== b);
+        const i = T.indexOf(c);
+        const x = T[(i + 1) % 3], y = T[(i + 2) % 3];
+        tris[ti] = [c, x, mid];
+        used.add(ti);
+        used.add(tris.length);
+        tris.push([c, mid, y]);
+      }
+    }
+    flipPass();
+  }
+  flipPass();
+  // 4. even out the inner points (each to the middle of its neighbours), keeping every triangle the right way round
+  const inner = [];
+  const onPoly = new Set(poly);
+  for (let i = 0; i < pts.length; i++) if (!onPoly.has(i)) inner.push(i);
+  for (let pass = 0; pass < 20; pass++) {
+    const nb = new Map();
+    tris.forEach((t) => { for (let q = 0; q < 3; q++) { if (!nb.has(t[q])) nb.set(t[q], new Set()); nb.get(t[q]).add(t[(q + 1) % 3]); nb.get(t[q]).add(t[(q + 2) % 3]); } });
+    for (const i of inner) {
+      const s = nb.get(i);
+      if (!s) continue;
+      let x = 0, y = 0;
+      s.forEach((j) => { x += pts[j][0]; y += pts[j][1]; });
+      const old = pts[i];
+      pts[i] = [x / s.size, y / s.size];
+      if (tris.some((t) => t.includes(i) && cross2(pts[t[0]], pts[t[1]], pts[t[2]]) <= 1e-12)) pts[i] = old;
+    }
+    flipPass();
+  }
+  return tris;
+}
+
+// rebuilds every IPR patch of a filled crown: crown faces first (baseFaces of them), patch faces after.
+function rebuildPatches(geo, baseCount, baseFaces) {
+  const P0 = geo.attributes.position, ix = Array.from(geo.index.array);
+  const pos = [];
+  for (let i = 0; i < P0.count; i++) pos.push(new THREE.Vector3().fromBufferAttribute(P0, i));
+  const patchFaces = [];
+  for (let t = baseFaces; t < ix.length; t += 3) patchFaces.push([ix[t], ix[t + 1], ix[t + 2]]);
+  if (!patchFaces.length) return geo;
+  // separate patches (one per opening)
+  const par = patchFaces.map((_, i) => i);
+  const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const byEdge = new Map();
+  const ek = (a, b) => (a < b ? a + "," + b : b + "," + a);
+  patchFaces.forEach((f, fi) => { for (let q = 0; q < 3; q++) { const k = ek(f[q], f[(q + 1) % 3]); if (byEdge.has(k)) par[find(fi)] = find(byEdge.get(k)); else byEdge.set(k, fi); } });
+  const groups = new Map();
+  patchFaces.forEach((f, fi) => { const r = find(fi); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(f); });
+  const keepFaces = ix.slice(0, baseFaces);
+  const crownEdgeUse = new Map();
+  for (let t = 0; t < baseFaces; t += 3) for (let q = 0; q < 3; q++) { const k = ek(ix[t + q], ix[t + (q + 1) % 3]); crownEdgeUse.set(k, (crownEdgeUse.get(k) || 0) + 1); }
+  const newFaces = [];
+  const patchPts = new Set(); // new points of the rebuilt patches (faired)
+  const rimPts = new Set(); // crown points the patches start from
+  const bottomPts = new Set(); // the patches' own open bottom edge (stays)
+  for (const faces of groups.values()) {
+    // the patch's outline, in the patch's own direction
+    const cnt = new Map(), dir = new Map();
+    faces.forEach((f) => { for (let q = 0; q < 3; q++) { const a = f[q], b = f[(q + 1) % 3], k = ek(a, b); cnt.set(k, (cnt.get(k) || 0) + 1); dir.set(k, [a, b]); } });
+    const next = new Map();
+    for (const [k, c] of cnt) if (c === 1) { const [a, b] = dir.get(k); next.set(a, b); }
+    const start = next.keys().next().value;
+    const loop = [];
+    let v = start, guard = 0;
+    while (v !== undefined && guard++ < 100000) { loop.push(v); v = next.get(v); if (v === start) break; }
+    if (v !== start || loop.length !== next.size || loop.length < 4) { faces.forEach((f) => newFaces.push(...f)); continue; } // not one clean outline: keep as it was
+    // the patch's facing direction and a plane to lay it flat on
+    const n = new THREE.Vector3(), c0 = new THREE.Vector3();
+    faces.forEach((f) => { n.add(pos[f[1]].clone().sub(pos[f[0]]).cross(pos[f[2]].clone().sub(pos[f[0]]))); });
+    loop.forEach((i) => c0.add(pos[i]));
+    c0.divideScalar(loop.length);
+    // directions to lay the outline flat: the outline's own (Newell), the old patch's, then their mix
+    const newell = new THREE.Vector3();
+    for (let k = 0; k < loop.length; k++) {
+      const a = pos[loop[k]], b = pos[loop[(k + 1) % loop.length]];
+      newell.x += (a.y - b.y) * (a.z + b.z); newell.y += (a.z - b.z) * (a.x + b.x); newell.z += (a.x - b.x) * (a.y + b.y);
+    }
+    const dirs = [];
+    if (newell.lengthSq() > 1e-16) dirs.push(newell.clone().normalize());
+    if (n.lengthSq() > 1e-16) dirs.push(n.clone().normalize());
+    if (dirs.length === 2) dirs.push(dirs[0].clone().add(dirs[1]).normalize());
+    let h = 0;
+    for (let k = 0; k < loop.length; k++) h += pos[loop[k]].distanceTo(pos[loop[(k + 1) % loop.length]]);
+    h = Math.min(0.4, Math.max(0.15, h / loop.length));
+    const poly = loop.map((_, k) => k);
+    const forbidden = (a, b) => a < loop.length && b < loop.length && crownEdgeUse.has(ek(loop[a], loop[b]));
+    let tris = null, pts = null, u = null, w = null;
+    for (const dn of dirs) {
+      ({ u, w } = planeAxes(dn));
+      pts = loop.map((i) => { const d = pos[i].clone().sub(c0); return [d.dot(u), d.dot(w)]; });
+      let area = 0;
+      for (let k = 0; k < pts.length; k++) area += cross2([0, 0], pts[k], pts[(k + 1) % pts.length]);
+      if (area <= 0) continue;
+      tris = fillPolygon2D(pts, poly, h, forbidden);
+      if (tris) break;
+    }
+    const area = tris ? 1 : 0;
+    if (!tris) {
+      // could not be laid flat: the patch keeps its own triangles, but is still faired smooth with the crown below
+      faces.forEach((f) => newFaces.push(...f));
+      const onLoop = new Set(loop);
+      faces.forEach((f) => f.forEach((i) => { if (!onLoop.has(i) && i >= baseCount) patchPts.add(i); }));
+      loop.forEach((i) => { if (i < baseCount) rimPts.add(i); else bottomPts.add(i); });
+      continue;
+    }
+    // new inner points: first placed by plain averaging of the outline (3D), then faired below
+    const local = loop.slice();
+    for (let k = loop.length; k < pts.length; k++) {
+      const p = c0.clone().addScaledVector(u, pts[k][0]).addScaledVector(w, pts[k][1]);
+      local.push(pos.length);
+      patchPts.add(pos.length);
+      pos.push(p);
+    }
+    tris.forEach((t) => newFaces.push(local[t[0]], local[t[1]], local[t[2]]));
+    loop.forEach((i) => { if (i < baseCount) rimPts.add(i); else bottomPts.add(i); });
+  }
+  const faces = keepFaces.concat(newFaces);
+  const nb = Array.from({ length: pos.length }, () => new Set());
+  const use = new Map();
+  for (let t = 0; t < faces.length; t += 3) for (let q = 0; q < 3; q++) {
+    const a = faces[t + q], b = faces[t + (q + 1) % 3];
+    nb[a].add(b); nb[b].add(a);
+    const k = ek(a, b);
+    use.set(k, (use.get(k) || 0) + 1);
+  }
+  const open = new Uint8Array(pos.length);
+  for (const [k, c] of use) if (c === 1) { const [a, b] = k.split(",").map(Number); open[a] = 1; open[b] = 1; }
+  // the strip of crown next to the patch is faired with it (its curled rim goes), fading out at PATCH_FAIR_MM
+  const rim = [...rimPts].map((i) => pos[i]);
+  const free = [], wt = [];
+  const cell = PATCH_FAIR_MM, grid = new Map();
+  const gk = (p) => `${Math.floor(p.x / cell)},${Math.floor(p.y / cell)},${Math.floor(p.z / cell)}`;
+  rim.forEach((p) => { const k = gk(p); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(p); });
+  for (let i = 0; i < pos.length; i++) {
+    if (!nb[i].size || bottomPts.has(i)) continue;
+    if (patchPts.has(i)) { free.push(i); wt.push(1); continue; }
+    if (i >= baseCount && !rimPts.has(i)) continue;
+    if (open[i] && !rimPts.has(i)) continue; // the crown's own open bottom edge stays
+    const p = pos[i];
+    let d = PATCH_FAIR_MM;
+    const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell), cz = Math.floor(p.z / cell);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++)
+      for (const e of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) || []) d = Math.min(d, e.distanceTo(p));
+    const ww = 1 - smoothstep(d / PATCH_FAIR_MM);
+    if (ww > 0) { free.push(i); wt.push(ww); }
+  }
+  if (free.length) {
+    // same fairing as before, on flat number arrays (much faster in the browser)
+    const N = pos.length;
+    const X = new Float64Array(N * 3);
+    pos.forEach((p, i) => { X[i * 3] = p.x; X[i * 3 + 1] = p.y; X[i * 3 + 2] = p.z; });
+    const start = new Int32Array(N + 1);
+    for (let i = 0; i < N; i++) start[i + 1] = start[i] + nb[i].size;
+    const adj = new Int32Array(start[N]);
+    for (let i = 0; i < N; i++) { let k = start[i]; nb[i].forEach((j) => { adj[k++] = j; }); }
+    const lap = (i, src, out, o) => { // average of the neighbours minus the point
+      const n = start[i + 1] - start[i];
+      let x = 0, y = 0, z = 0;
+      for (let k = start[i]; k < start[i + 1]; k++) { const j = adj[k] * 3; x += src[j]; y += src[j + 1]; z += src[j + 2]; }
+      out[o] = x / n - src[i * 3]; out[o + 1] = y / n - src[i * 3 + 1]; out[o + 2] = z / n - src[i * 3 + 2];
+    };
+    // start: the new points by plain averaging (a membrane), so the fairing starts close
+    const pp = Int32Array.from(patchPts);
+    const t3 = new Float64Array(3);
+    for (let it = 0; it < 200; it++) for (const i of pp) {
+      lap(i, X, t3, 0);
+      X[i * 3] += 0.8 * t3[0]; X[i * 3 + 1] += 0.8 * t3[1]; X[i * 3 + 2] += 0.8 * t3[2];
+    }
+    // then thin-plate fairing (bending kept even), which carries the crown's curve across the patch
+    const needSet = new Set();
+    free.forEach((i) => { needSet.add(i); nb[i].forEach((j) => needSet.add(j)); });
+    const need = Int32Array.from(needSet);
+    const U = new Float64Array(N * 3);
+    const nuF = new Float64Array(free.length);
+    free.forEach((i, q) => { let s = 0; nb[i].forEach((j) => { s += 1 / Math.max(1, nb[j].size); }); nuF[q] = 1 + s / nb[i].size; });
+    const mv = new Float64Array(free.length * 3);
+    for (let it = 0; it < PATCH_FAIR_PASSES; it++) {
+      for (const i of need) { if (start[i + 1] > start[i]) lap(i, X, U, i * 3); else U[i * 3] = U[i * 3 + 1] = U[i * 3 + 2] = 0; }
+      for (let q = 0; q < free.length; q++) {
+        const i = free[q];
+        lap(i, U, mv, q * 3);
+        const f = -wt[q] * 0.5 / nuF[q];
+        mv[q * 3] *= f; mv[q * 3 + 1] *= f; mv[q * 3 + 2] *= f;
+      }
+      for (let q = 0; q < free.length; q++) { const i = free[q] * 3; X[i] += mv[q * 3]; X[i + 1] += mv[q * 3 + 1]; X[i + 2] += mv[q * 3 + 2]; }
+    }
+    pos.forEach((p, i) => p.set(X[i * 3], X[i * 3 + 1], X[i * 3 + 2]));
+  }
+  const out = new THREE.BufferGeometry();
+  const arr = new Float32Array(pos.length * 3);
+  pos.forEach((p, i) => { arr[i * 3] = p.x; arr[i * 3 + 1] = p.y; arr[i * 3 + 2] = p.z; });
+  out.setAttribute("position", new THREE.BufferAttribute(arr, 3));
+  out.setIndex(faces);
+  out.userData = { ...geo.userData };
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  return out;
+}
+
+// no root (ADD_ROOT = false): the crown with only its IPR region filled (where the next crown is
+// within CONTACT_MM). Nothing else is added; the crown is only smoothed in a thin strip (SEAM_MM)
+// round the fill so no border line shows. The crown's open bottom edge is not moved.
+// no edge shared by more than two triangles and no folded-back triangles next to each other (a flap)
+const MAX_FOLDS = 10; // a few sharp creases at the crown edge are fine; more means the patch folded
+function cleanSurface(geo, baseCount) {
+  const ix = geo.index.array, P = geo.attributes.position;
+  const cnt = new Map(), first = new Map();
+  let folds = 0;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const nrm = [];
+  for (let t = 0; t < ix.length; t += 3) {
+    a.fromBufferAttribute(P, ix[t]); b.fromBufferAttribute(P, ix[t + 1]); c.fromBufferAttribute(P, ix[t + 2]);
+    nrm.push(b.clone().sub(a).cross(c.clone().sub(a)).normalize());
+  }
+  // points of the patch sitting on top of each other (a sheet folded back on itself)
+  const seen = new Map();
+  for (let i = baseCount; i < P.count; i++) {
+    a.fromBufferAttribute(P, i);
+    const k = `${Math.round(a.x * 1e4)},${Math.round(a.y * 1e4)},${Math.round(a.z * 1e4)}`;
+    if (seen.has(k)) return false;
+    seen.set(k, i);
+  }
+  for (let t = 0; t < ix.length; t += 3) for (let q = 0; q < 3; q++) {
+    const u = ix[t + q], v = ix[t + (q + 1) % 3];
+    const k = u < v ? u * 4194304 + v : v * 4194304 + u;
+    const n = (cnt.get(k) || 0) + 1;
+    if (n > 2) return false;
+    cnt.set(k, n);
+    if (n === 1) first.set(k, t / 3);
+    else if ((u >= baseCount || v >= baseCount) && nrm[first.get(k)].dot(nrm[t / 3]) < -0.7) folds++; // folded back
+  }
+  return folds <= MAX_FOLDS;
+}
+
+function iprOnlyCrown(crownGeo, apical, neighbours) {
+  const base = crownGeo.index ? crownGeo.clone() : mergeIndexed(crownGeo);
+  const baseCount = base.attributes.position.count;
+  const baseFaces = base.index.count;
+  if (PATCH_REBUILD) {
+    let last = null;
+    for (const r of IPR_REACH) {
+      IPR_BAND = r.band; IPR_REACH_MAX = r.max;
+      const f0 = trimCrown(base, apical, JOIN_AT, neighbours, []);
+      if (!f0) break; // nothing to fill even at the widest setting
+      const rebuilt = rebuildPatches(f0, baseCount, baseFaces);
+      rebuilt.userData.iprBy = f0.userData.iprBy;
+      f0.dispose();
+      if (last) last.dispose();
+      last = rebuilt;
+      if (cleanSurface(rebuilt, baseCount)) break; // smooth, evenly triangulated patch, faired into the crown // smooth, evenly triangulated patch, faired into the crown
+    }
+    IPR_BAND = IPR_REACH[0].band; IPR_REACH_MAX = IPR_REACH[0].max;
+    if (!last) return base;
+    base.dispose();
+    return last;
+  }
+  const filled0 = trimCrown(base, apical, JOIN_AT, neighbours, []);
+  if (!filled0) return base;
+  base.dispose();
+  const filled = filled0;
+  const pos = filled.attributes.position, ix = filled.index.array, n = pos.count;
+  const P = [];
+  for (let i = 0; i < n; i++) P.push(new THREE.Vector3().fromBufferAttribute(pos, i));
+  const nb = Array.from({ length: n }, () => new Set());
+  const edgeCount = new Map();
+  for (let t = 0; t < ix.length; t += 3) for (let q = 0; q < 3; q++) {
+    const a = ix[t + q], b = ix[t + (q + 1) % 3];
+    nb[a].add(b); nb[b].add(a);
+    const k = a < b ? a + "," + b : b + "," + a;
+    edgeCount.set(k, (edgeCount.get(k) || 0) + 1);
+  }
+  const open = new Uint8Array(n); // points on the open bottom edge stay where they are
+  for (const [k, c] of edgeCount) if (c === 1) { const [a, b] = k.split(",").map(Number); open[a] = 1; open[b] = 1; }
+  // the seam: crown points next to a fill point
+  const seam = [];
+  for (let i = 0; i < baseCount; i++) if ([...nb[i]].some((j) => j >= baseCount)) seam.push(P[i].clone());
+  if (SEAM_MM <= 0 || !seam.length) return filled;
+  const cell = SEAM_MM, grid = new Map();
+  const gk = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  for (const p of seam) { const k = gk(p.x, p.y, p.z); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(p); }
+  const act = [], w = [];
+  for (let i = 0; i < n; i++) {
+    if (open[i]) continue;
+    let wt = 1; // fill points
+    if (i < baseCount) {
+      const p = P[i];
+      let d = SEAM_MM;
+      const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell), cz = Math.floor(p.z / cell);
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++)
+        for (const e of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) || []) d = Math.min(d, e.distanceTo(p));
+      wt = 1 - smoothstep(d / SEAM_MM);
+    }
+    if (wt > 0) { act.push(i); w.push(wt); }
+  }
+  const step = (lambda) => {
+    const moves = act.map((i, q) => {
+      const c = new THREE.Vector3();
+      nb[i].forEach((j) => c.add(P[j]));
+      return c.divideScalar(nb[i].size).sub(P[i]).multiplyScalar(lambda * w[q]);
+    });
+    act.forEach((i, q) => P[i].add(moves[q]));
+  };
+  for (let pass = 0; pass < JOINT_SMOOTH_PASSES; pass++) { step(0.5); step(-0.53); } // evens out fill and crown together, keeps the shape
+  for (let pass = 0; pass < SEAM_PASSES; pass++) step(0.5); // then softens the border line
+  // keep the fill out of the neighbouring crowns, a little at a time with smoothing in between,
+  // so the fill stays one smooth surface (pushing points one by one left spikes)
+  const fillIds = act.filter((i) => i >= baseCount); // only the new fill points (the crown itself is never pushed)
+  // the fill alone is evened out once more: its triangles even out and the rows it was built from no longer show
+  for (let pass = 0; pass < FILL_SMOOTH_PASSES; pass++) {
+    const moves = fillIds.map((i) => { const c = new THREE.Vector3(); nb[i].forEach((j) => c.add(P[j])); return c.divideScalar(nb[i].size).sub(P[i]).multiplyScalar(0.5); });
+    fillIds.forEach((i, q) => P[i].add(moves[q]));
+  }
+  // the fill's own open bottom edge: its points are smoothed along that edge only (so the edge line is smooth too)
+  const edgeFill = [];
+  for (let i = baseCount; i < n; i++) if (open[i]) edgeFill.push(i);
+  const edgeNb = edgeFill.map((i) => [...nb[i]].filter((j) => open[j] && edgeCount.get(i < j ? i + "," + j : j + "," + i) === 1));
+  const smoothFill = (passes) => {
+    for (let pass = 0; pass < passes; pass++) {
+      const moves = fillIds.map((i) => { const c = new THREE.Vector3(); nb[i].forEach((j) => c.add(P[j])); return c.divideScalar(nb[i].size).sub(P[i]).multiplyScalar(0.5); });
+      const emoves = edgeFill.map((i, q) => { const L = edgeNb[q]; if (L.length !== 2) return null; return P[L[0]].clone().add(P[L[1]]).multiplyScalar(0.5).sub(P[i]).multiplyScalar(0.5); });
+      fillIds.forEach((i, q) => P[i].add(moves[q]));
+      edgeFill.forEach((i, q) => { if (emoves[q]) P[i].add(emoves[q]); });
+    }
+  };
+  smoothFill(10);
+  for (let round = 0; round < 8; round++) {
+    keepOutOfNeighbours(P, fillIds.concat(edgeFill), neighbours, 1);
+    smoothFill(3);
+  }
+  keepOutOfNeighbours(P, fillIds.concat(edgeFill), neighbours, 2);
+  for (let i = 0; i < n; i++) pos.setXYZ(i, P[i].x, P[i].y, P[i].z);
+  pos.needsUpdate = true;
+  filled.computeVertexNormals();
+  filled.computeBoundingBox();
+  return filled;
+}
+
+// touching teeth (no root mode): where two neighbouring crowns (with their IPR fills) overlap, both
+// are moved back half the overlap each, so they meet on one shared contact surface: no collision,
+// no gap. Only the overlapping spots (and a soft ring round them) move.
+const CONTACT_GAP_MM = 0.02; // what is left between the two teeth at the contact
+const CONTACT_MAX_MM = 1.5; // deeper than this is not counted as overlap (a far wall, not this contact)
+function wallOf(geo) {
+  const gp = geo.attributes.position, gi = geo.index ? geo.index.array : null;
+  const cnt = gi ? gi.length : gp.count, id = (t) => (gi ? gi[t] : t);
+  const edges = new Map();
+  for (let t = 0; t < cnt; t += 3) for (let q = 0; q < 3; q++) {
+    const u = id(t + q), v = id(t + (q + 1) % 3), k = u < v ? u + "," + v : v + "," + u;
+    edges.set(k, (edges.get(k) || 0) + 1);
+  }
+  const onEdge = (u, v) => edges.get(u < v ? u + "," + v : v + "," + u) === 1;
+  const cell = 0.5, grid = new Map(), C = [], N = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let t = 0; t < cnt; t += 3) {
+    const i0 = id(t), i1 = id(t + 1), i2 = id(t + 2);
+    if (onEdge(i0, i1) || onEdge(i1, i2) || onEdge(i2, i0)) continue;
+    a.fromBufferAttribute(gp, i0); b.fromBufferAttribute(gp, i1); c.fromBufferAttribute(gp, i2);
+    const nrm = b.clone().sub(a).cross(c.clone().sub(a));
+    if (nrm.lengthSq() < 1e-16) continue;
+    const cc = a.clone().add(b).add(c).divideScalar(3);
+    const k = `${Math.floor(cc.x / cell)},${Math.floor(cc.y / cell)},${Math.floor(cc.z / cell)}`;
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(C.length);
+    C.push(cc); N.push(nrm.normalize());
+  }
+  // the signed distance from p to this wall (minus = inside), smoothed over the faces within 0.8 mm
+  const sd = (p, sharp = false) => {
+    const R2 = sharp ? 0.16 : 0.64, S2 = sharp ? 0.0064 : 0.09;
+    const nAvg = new THREE.Vector3(), cAvg = new THREE.Vector3();
+    let wsum = 0;
+    const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell), cz = Math.floor(p.z / cell);
+    for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) for (let dz = -2; dz <= 2; dz++)
+      for (const f of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) || []) {
+        const d2 = C[f].distanceToSquared(p);
+        if (d2 > R2) continue;
+        const wt = Math.exp(-d2 / S2);
+        nAvg.addScaledVector(N[f], wt); cAvg.addScaledVector(C[f], wt); wsum += wt;
+      }
+    if (wsum < 1e-12 || nAvg.lengthSq() < 1e-12) return null;
+    nAvg.normalize(); cAvg.divideScalar(wsum);
+    return { d: p.clone().sub(cAvg).dot(nAvg), n: nAvg };
+  };
+  return { sd };
+}
+function meshLinks(geo) {
+  const n = geo.attributes.position.count, ix = geo.index.array;
+  const nb = Array.from({ length: n }, () => new Set());
+  for (let t = 0; t < ix.length; t += 3) for (let q = 0; q < 3; q++) { nb[ix[t + q]].add(ix[t + (q + 1) % 3]); nb[ix[t + q]].add(ix[t + (q + 2) % 3]); }
+  return nb.map((s) => [...s]);
+}
+// the tooth as triangles, closed at its open edge with a fan (only for telling inside from outside)
+function closedTris(geo) {
+  const P = geo.attributes.position, ix = geo.index.array, T = [];
+  const v = (i) => [P.getX(i), P.getY(i), P.getZ(i)];
+  for (let t = 0; t < ix.length; t += 3) T.push([v(ix[t]), v(ix[t + 1]), v(ix[t + 2])]);
+  for (const L of boundaryLoops(geo, 3)) {
+    if (!L.closed) continue;
+    const m = [0, 0, 0];
+    L.pts.forEach((p) => { m[0] += p.x; m[1] += p.y; m[2] += p.z; });
+    m[0] /= L.pts.length; m[1] /= L.pts.length; m[2] /= L.pts.length;
+    for (let i = 0; i < L.pts.length; i++) {
+      const p = L.pts[i], q = L.pts[(i + 1) % L.pts.length];
+      T.push([[q.x, q.y, q.z], [p.x, p.y, p.z], m]); // the edge used backwards
+    }
+  }
+  return T;
+}
+// how much a closed surface wraps round p: about 1 inside, about 0 outside
+function windingNumber(p, T) {
+  let sum = 0;
+  for (const [A, B, C] of T) {
+    const ax = A[0] - p.x, ay = A[1] - p.y, az = A[2] - p.z;
+    const bx = B[0] - p.x, by = B[1] - p.y, bz = B[2] - p.z;
+    const cx = C[0] - p.x, cy = C[1] - p.y, cz = C[2] - p.z;
+    const la = Math.hypot(ax, ay, az), lb = Math.hypot(bx, by, bz), lc = Math.hypot(cx, cy, cz);
+    const det = ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    const den = la * lb * lc + (ax * bx + ay * by + az * bz) * lc + (bx * cx + by * cy + bz * cz) * la + (cx * ax + cy * ay + cz * az) * lb;
+    sum += 2 * Math.atan2(det, den);
+  }
+  return sum / (4 * Math.PI);
+}
+// the closest point on a mesh's own triangles (grid of 0.5 mm cells), within `maxD`
+function closestFinder(geo) {
+  const P = geo.attributes.position, ix = geo.index.array, cell = 0.5, grid = new Map(), tris = [];
+  for (let t = 0; t < ix.length; t += 3) {
+    const tr = new THREE.Triangle(new THREE.Vector3().fromBufferAttribute(P, ix[t]), new THREE.Vector3().fromBufferAttribute(P, ix[t + 1]), new THREE.Vector3().fromBufferAttribute(P, ix[t + 2]));
+    const bb = new THREE.Box3().setFromPoints([tr.a, tr.b, tr.c]);
+    for (let x = Math.floor(bb.min.x / cell); x <= Math.floor(bb.max.x / cell); x++)
+      for (let y = Math.floor(bb.min.y / cell); y <= Math.floor(bb.max.y / cell); y++)
+        for (let z = Math.floor(bb.min.z / cell); z <= Math.floor(bb.max.z / cell); z++) {
+          const k = `${x},${y},${z}`;
+          if (!grid.has(k)) grid.set(k, []);
+          grid.get(k).push(tris.length);
+        }
+    tris.push(tr);
+  }
+  const q = new THREE.Vector3();
+  return (p, maxD) => {
+    const r = Math.ceil(maxD / cell);
+    const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell), cz = Math.floor(p.z / cell);
+    let best = null, bd = maxD * maxD;
+    const seen = new Set();
+    for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++)
+      for (const t of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) || []) {
+        if (seen.has(t)) continue;
+        seen.add(t);
+        tris[t].closestPointToPoint(p, q);
+        const d = q.distanceToSquared(p);
+        if (d < bd) { bd = d; best = q.clone(); best.tri = t; }
+      }
+    if (best) best.normal = tris[best.tri].getNormal(new THREE.Vector3());
+    return best;
+  };
+}
+// the points of two teeth where their surfaces cut through each other
+function crossingPoints(gA, gB) {
+  const box = gA.boundingBox.clone().intersect(gB.boundingBox).expandByScalar(0.05);
+  if (box.isEmpty()) return null;
+  const tris = (g) => {
+    const P = g.attributes.position, ix = g.index.array, out = [];
+    for (let t = 0; t < ix.length; t += 3) {
+      const a = new THREE.Vector3().fromBufferAttribute(P, ix[t]), b = new THREE.Vector3().fromBufferAttribute(P, ix[t + 1]), c = new THREE.Vector3().fromBufferAttribute(P, ix[t + 2]);
+      const bb = new THREE.Box3().setFromPoints([a, b, c]);
+      if (bb.intersectsBox(box)) out.push({ v: [ix[t], ix[t + 1], ix[t + 2]], p: [a, b, c], bb });
+    }
+    return out;
+  };
+  const TA = tris(gA), TB = tris(gB);
+  if (!TA.length || !TB.length) return null;
+  const cell = 0.4, grid = new Map();
+  TB.forEach((t, k) => {
+    for (let x = Math.floor(t.bb.min.x / cell); x <= Math.floor(t.bb.max.x / cell); x++)
+      for (let y = Math.floor(t.bb.min.y / cell); y <= Math.floor(t.bb.max.y / cell); y++)
+        for (let z = Math.floor(t.bb.min.z / cell); z <= Math.floor(t.bb.max.z / cell); z++) {
+          const key = `${x},${y},${z}`;
+          if (!grid.has(key)) grid.set(key, []);
+          grid.get(key).push(k);
+        }
+  });
+  const hitA = new Set(), hitB = new Set();
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), pv = new THREE.Vector3(), tv = new THREE.Vector3(), qv = new THREE.Vector3(), d = new THREE.Vector3();
+  // does segment o->o+d cross triangle (a,b,c)?
+  const segTri = (o, end, tr) => {
+    d.subVectors(end, o);
+    e1.subVectors(tr[1], tr[0]); e2.subVectors(tr[2], tr[0]);
+    pv.crossVectors(d, e2);
+    const det = e1.dot(pv);
+    if (Math.abs(det) < 1e-12) return false;
+    const inv = 1 / det;
+    tv.subVectors(o, tr[0]);
+    const u = tv.dot(pv) * inv;
+    if (u < 0 || u > 1) return false;
+    qv.crossVectors(tv, e1);
+    const v = d.dot(qv) * inv;
+    if (v < 0 || u + v > 1) return false;
+    const t = e2.dot(qv) * inv;
+    return t >= 0 && t <= 1;
+  };
+  for (const ta of TA) {
+    const seen = new Set();
+    for (let x = Math.floor(ta.bb.min.x / cell); x <= Math.floor(ta.bb.max.x / cell); x++)
+      for (let y = Math.floor(ta.bb.min.y / cell); y <= Math.floor(ta.bb.max.y / cell); y++)
+        for (let z = Math.floor(ta.bb.min.z / cell); z <= Math.floor(ta.bb.max.z / cell); z++)
+          for (const k of grid.get(`${x},${y},${z}`) || []) {
+            if (seen.has(k)) continue;
+            seen.add(k);
+            const tb = TB[k];
+            if (!ta.bb.intersectsBox(tb.bb)) continue;
+            let hit = false;
+            for (let q = 0; q < 3 && !hit; q++) hit = segTri(ta.p[q], ta.p[(q + 1) % 3], tb.p) || segTri(tb.p[q], tb.p[(q + 1) % 3], ta.p);
+            if (hit) { ta.v.forEach((i) => hitA.add(i)); tb.v.forEach((i) => hitB.add(i)); }
+          }
+  }
+  return hitA.size ? { a: hitA, b: hitB } : null;
+}
+// touching teeth: where two neighbours cut through each other, both step back into themselves a
+// little at a time until they no longer cross; they end up meeting on one shared contact surface
+const CONTACT_STEP_MM = 0.02;
+const CONTACT_ROUNDS = 100;
+const CONTACT_SMOOTH_ROUNDS = 3; // smoothing of the moved contact areas (each followed by clearing new crossings)
+function contactPass(geos, links, centers, pairs, rounds, touched) {
+  let moved = 0;
+  let active = pairs;
+  for (let round = 0; round < rounds && active.length; round++) {
+    const hits = geos.map(() => new Map()); // point -> which way it steps back (away from the other tooth)
+    const still = [];
+    for (const [i, j] of active) {
+      const h = crossingPoints(geos[i], geos[j]);
+      if (!h) continue;
+      still.push([i, j]);
+      const away = centers[i].clone().sub(centers[j]).normalize();
+      h.a.forEach((v) => hits[i].set(v, away));
+      h.b.forEach((v) => hits[j].set(v, away.clone().negate()));
+    }
+    active = still;
+    geos.forEach((g, gi) => {
+      if (!hits[gi].size) return;
+      const P = g.attributes.position;
+      let w = new Float32Array(P.count);
+      let dir = new Array(P.count).fill(null);
+      hits[gi].forEach((d, v) => { w[v] = 1; dir[v] = d; });
+      for (let pass = 0; pass < 4; pass++) {
+        const nw = Float32Array.from(w), nd = dir.slice();
+        for (let v = 0; v < P.count; v++) {
+          if (w[v] === 1) continue;
+          let m = 0, md = null;
+          for (const u of links[gi][v]) if (w[u] > m) { m = w[u]; md = dir[u]; }
+          if (m * 0.6 > w[v]) { nw[v] = m * 0.6; nd[v] = md; }
+        }
+        w = nw; dir = nd;
+      }
+      for (let v = 0; v < P.count; v++) if (w[v] > 0 && dir[v]) {
+        const k = CONTACT_STEP_MM * w[v];
+        P.setXYZ(v, P.getX(v) + dir[v].x * k, P.getY(v) + dir[v].y * k, P.getZ(v) + dir[v].z * k);
+        touched[gi][v] = Math.max(touched[gi][v], w[v]);
+      }
+      moved += hits[gi].size;
+      P.needsUpdate = true;
+      g.computeBoundingBox();
+    });
+  }
+  return { moved, left: active.length };
+}
+function makeContactsFlush(items) {
+  const geos = items.map((it) => it.crown).filter(Boolean);
+  if (geos.length < 2) return 0;
+  geos.forEach((g) => g.computeBoundingBox());
+  const links = geos.map(meshLinks);
+  const pairs = [];
+  for (let i = 0; i < geos.length; i++) for (let j = i + 1; j < geos.length; j++)
+    if (geos[i].boundingBox.clone().expandByScalar(0.2).intersectsBox(geos[j].boundingBox)) pairs.push([i, j]);
+  const centers = geos.map((g) => g.boundingBox.getCenter(new THREE.Vector3()));
+  const touched = geos.map((g) => new Float32Array(g.attributes.position.count));
+  let { moved } = contactPass(geos, links, centers, pairs, CONTACT_ROUNDS, touched);
+  // the moved contact areas are smoothed (they come out a little rough), then any new crossing is cleared again
+  for (let k = 0; k < CONTACT_SMOOTH_ROUNDS; k++) {
+    geos.forEach((g, gi) => {
+      const P = g.attributes.position, T = touched[gi], L = links[gi];
+      const ids = [];
+      for (let v = 0; v < P.count; v++) if (T[v] > 0 && L[v].length) ids.push(v);
+      if (!ids.length) return;
+      const X = [];
+      for (let v = 0; v < P.count; v++) X.push(new THREE.Vector3().fromBufferAttribute(P, v));
+      const step = (lambda) => {
+        const mv = ids.map((v) => { const c = new THREE.Vector3(); L[v].forEach((u) => c.add(X[u])); return c.divideScalar(L[v].length).sub(X[v]).multiplyScalar(lambda * T[v]); });
+        ids.forEach((v, q) => X[v].add(mv[q]));
+      };
+      for (let pass = 0; pass < 10; pass++) { step(0.5); step(-0.53); }
+      ids.forEach((v) => P.setXYZ(v, X[v].x, X[v].y, X[v].z));
+      P.needsUpdate = true;
+      g.computeBoundingBox();
+    });
+    moved += contactPass(geos, links, centers, pairs, CONTACT_ROUNDS, touched).moved;
+  }
+  geos.forEach((g) => g.computeVertexNormals());
+  return moved;
+}
+
+// the fill (and the smoothed strip round it) must not go into a neighbouring crown: a point that
+// ended up behind a neighbour's surface is put back on its own side, NO_TOUCH_MM clear of it
+const NO_TOUCH_MM = 0.03;
+const FILL_SMOOTH_PASSES = 30; // extra smoothing of the IPR fill itself (no root mode)
+const PUSH_MAX_MM = 0.3; // a fill point is moved at most about this far
+function keepOutOfNeighbours(P, ids, neighbours, rounds = 3) {
+  if (!neighbours || !neighbours.length || !ids.length) return;
+  const cell = 0.5, grid = new Map(), C = [], N = [];
+  const key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (const g of neighbours) {
+    const gp = g.attributes.position, gi = g.index ? g.index.array : null;
+    const cnt = gi ? gi.length : gp.count;
+    // triangles on the neighbour's open edge are skipped: their side is not clear
+    const edges = new Map();
+    const id = (t) => (gi ? gi[t] : t);
+    for (let t = 0; t < cnt; t += 3) for (let q = 0; q < 3; q++) {
+      const u = id(t + q), v = id(t + (q + 1) % 3), k = u < v ? u + "," + v : v + "," + u;
+      edges.set(k, (edges.get(k) || 0) + 1);
+    }
+    const onEdge = (u, v) => edges.get(u < v ? u + "," + v : v + "," + u) === 1;
+    for (let t = 0; t < cnt; t += 3) {
+      const i0 = id(t), i1 = id(t + 1), i2 = id(t + 2);
+      if (onEdge(i0, i1) || onEdge(i1, i2) || onEdge(i2, i0)) continue;
+      a.fromBufferAttribute(gp, i0); b.fromBufferAttribute(gp, i1); c.fromBufferAttribute(gp, i2);
+      const nrm = b.clone().sub(a).cross(c.clone().sub(a));
+      if (nrm.lengthSq() < 1e-16) continue;
+      const cc = a.clone().add(b).add(c).divideScalar(3);
+      const k = key(cc.x, cc.y, cc.z);
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push(C.length);
+      C.push(cc); N.push(nrm.normalize());
+    }
+  }
+  // the neighbour's surface near a point, as one smooth wall: the faces within 0.6 mm, weighted by
+  // closeness (a single nearest face is faceted and gave dents and spikes)
+  for (let round = 0; round < rounds; round++) {
+    const moves = ids.map((i) => {
+      const p = P[i];
+      const nAvg = new THREE.Vector3(), cAvg = new THREE.Vector3();
+      let wsum = 0;
+      const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell), cz = Math.floor(p.z / cell);
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++)
+        for (const f of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) || []) {
+          const d2 = C[f].distanceToSquared(p);
+          if (d2 > 0.36) continue;
+          const wt = Math.exp(-d2 / 0.09);
+          nAvg.addScaledVector(N[f], wt); cAvg.addScaledVector(C[f], wt); wsum += wt;
+        }
+      if (wsum < 1e-6 || nAvg.lengthSq() < 1e-12) return null;
+      nAvg.normalize(); cAvg.divideScalar(wsum);
+      const sd = p.clone().sub(cAvg).dot(nAvg);
+      if (sd < NO_TOUCH_MM && sd > -PUSH_MAX_MM) return nAvg.multiplyScalar(NO_TOUCH_MM - sd);
+      return null;
+    });
+    ids.forEach((i, q) => { if (moves[q]) P[i].add(moves[q]); });
+  }
+}
+
 // teeth: { upper: [{ name, geo }], lower: [...] } (teeth only)
 // Returns { upper: [{ name, geo }], lower: [...] } with one root shape per tooth
+// makes the roots / IPR fills (see computeRootsAsync for the browser: it lets the page breathe
+// between teeth, so Chrome does not show "Page Unresponsive")
 export function computeRoots(teeth) {
+  const steps = rootSteps(teeth);
+  let r;
+  while (!(r = steps.next()).done);
+  return r.value;
+}
+
+// the same, one tooth at a time with a short pause in between so the page stays responsive.
+// isCancelled(): return true to stop (returns null then).
+export async function computeRootsAsync(teeth, isCancelled = () => false) {
+  const steps = rootSteps(teeth);
+  let r;
+  while (!(r = steps.next()).done) {
+    if (isCancelled()) return null;
+    await new Promise((res) => setTimeout(res, 0));
+  }
+  return r.value;
+}
+
+function* rootSteps(teeth) {
+  contactCache = new WeakMap(); // fresh distances on every click (teeth may have moved)
   // the roots of the upper teeth go up (+Z), unless the lower jaw is above the upper one
   const upC = centerOf(teeth.upper || []), loC = centerOf(teeth.lower || []);
   let upperApical = new THREE.Vector3(0, 0, 1);
   if (upC && loC && Math.abs(upC.z - loC.z) > 1) upperApical.set(0, 0, Math.sign(upC.z - loC.z));
 
   const report = [];
-  const build = (jaw) => {
+  const build = function* (jaw) {
     const apical = jaw === "upper" ? upperApical : upperApical.clone().negate();
     const list = teeth[jaw] || [];
     const jawCenter = jaw === "upper" ? upC : loC;
@@ -2436,6 +3279,16 @@ export function computeRoots(teeth) {
         if (!p.geo.boundingBox) p.geo.computeBoundingBox();
         const near = p.geo.boundingBox.clone().expandByScalar(1);
         const neighbours = list.filter((o) => o !== p && o.geo && (o.geo.boundingBox || (o.geo.computeBoundingBox(), o.geo.boundingBox)).intersectsBox(near)).map((o) => o.geo);
+        if (!ADD_ROOT) {
+          // no root: the crown with only its IPR region filled
+          const crown = iprOnlyCrown(p.geo, apical, neighbours);
+          report.push(`${toothId(p.name) || p.name} [${crown.userData.iprBy ? "IPR filled " + crown.userData.iprBy : "no IPR contact, nothing filled"}]`);
+          const none = new THREE.BufferGeometry();
+          none.setAttribute("position", new THREE.Float32BufferAttribute([], 3));
+          out.push({ name: "root_" + p.name, geo: none, crown });
+          yield; // one tooth done
+          continue;
+        }
         const geo = buildRoot(p.geo, apical, length, buccal, plan, distal, isCanine ? CANINE_MAX_LEAN_DEG : MAX_ROOT_LEAN_DEG, false, neighbours);
         report.push(`${toothId(p.name) || p.name} [${lastBuildInfo}]: ${plan ? plan.length : 1}`);
         if (geo) out.push({ name: "root_" + p.name, geo, crown: geo.userData.crown || null });
@@ -2443,10 +3296,18 @@ export function computeRoots(teeth) {
       } catch (err) {
         console.error("Root failed for", p.name, err);
       }
+      yield; // one tooth done
     }
     return out;
   };
-  const result = { upper: build("upper"), lower: build("lower") };
+  const result = { upper: yield* build("upper"), lower: yield* build("lower") };
+  // no root: touching teeth are made to meet on one shared contact surface (no overlap, no gap)
+  if (!ADD_ROOT && CONTACT_FLUSH) for (const jaw of ["upper", "lower"]) {
+    try {
+      const n = makeContactsFlush(result[jaw]);
+      if (n) console.info(`[Root] ${jaw}: ${n} overlapping points moved to the shared contact surface`);
+    } catch (err) { console.error("Root: making contacts flush failed", err); }
+  }
   // smooth the joint between crown and new parts, both sides together, so no line shows there
   if (JOINT_SMOOTH_MM > 0) for (const jaw of ["upper", "lower"]) for (const it of result[jaw]) {
     try { smoothJoint(it, JOINT_SMOOTH_MM); } catch (err) { console.error("Root: smoothing the joint failed", err); }
@@ -2483,7 +3344,7 @@ export async function saveTeethWithRoots(backendUrl, crowns, roots, isCancelled 
       const id = toothId(p.name);
       const root = (roots[jaw] || []).find((r) => r.name === "root_" + p.name);
       if (!id || !root) continue;
-      const tooth = toothWithRoot(root.crown || p.geo, root.geo);
+      const tooth = ADD_ROOT ? toothWithRoot(root.crown || p.geo, root.geo) : (root.crown || p.geo).clone();
       const data = exporter.parse(new THREE.Mesh(tooth), { binary: true });
       tooth.dispose();
       try {

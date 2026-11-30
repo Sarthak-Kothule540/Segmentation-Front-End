@@ -9,7 +9,8 @@ import { parseStl } from "./stlUtils.js";
 import { removeTeeth } from "./gumUtils.js";
 import { deformGum } from "./gumDeform.js";
 import { computeOcclusion, occlusionGradientCss, OCCLUSION_TICKS } from "./occlusion.js";
-import { computeMovement, toothFrames } from "./movement.js";
+// import { computeMovement, toothFrames } from "./movement.js";
+import { toothFrames, computeMotions, movementFromMotions, compassFrame, toothId } from "./movement.js";
 import MovementPanel from "./MovementPanel.jsx";
 import { computeStaging, toothMatrixAtStage, gumAtStage, computeStageMovement } from "./staging.js";
 import StagingBar from "./StagingBar.jsx";
@@ -203,6 +204,8 @@ const [gridSize, setGridSize] = useState(1); // grid spacing in mm
 const [showSuperimpose, setShowSuperimpose] = useState(false);
 const [showOcclusion, setShowOcclusion] = useState(false); // occlusion contact map on/off
 const [showMovement, setShowMovement] = useState(false); // Movement table on/off
+const [selectedTooth, setSelectedTooth] = useState(null); // Compass: tooth number ("11") clicked on Final Position, or null
+const [toothEdits, setToothEdits] = useState({}); // Compass: extra move of each tooth on top of Final Position { "11": Matrix4 }
 const [showRoot, setShowRoot] = useState(false); // Root view on/off (gum hidden, a root under every crown)
 const [showBolton, setShowBolton] = useState(false); // Bolton table + width line on the arch on/off
 const [showMeasure, setShowMeasure] = useState(false); // Measurement panel on/off
@@ -1050,8 +1053,14 @@ const deformedGum = useMemo(() => {
 }, [setupParts, segParts, wholeGum]);
 
 const setupWithGum = (jaw) => {
-  const teeth = setupParts[jaw];
-  if (!teeth) return null;
+  // const teeth = setupParts[jaw];
+  // if (!teeth) return null;
+    if (!setupParts[jaw]) return null;
+  // Compass: a tooth moved by hand gets its extra move as a matrix (the geometry itself stays the same)
+  const teeth = setupParts[jaw].map((p) => {
+    const edit = !isGumPart(p) && toothEdits[toothId(p.name)];
+    return edit ? { ...p, matrix: edit } : p;
+  });
   if (teeth.some(isGumPart)) return teeth; // the exe already made a gum, so use it
   // const gum = wholeGum[jaw]
   //   ? [wholeGum[jaw]]
@@ -1234,10 +1243,29 @@ const movementActive = showMovement && hasSetup;
 const setupMovementActive = movementActive && view !== "staging";
 
 // measured once per Automatic Setup result, not on every render
-const movement = useMemo(() => {
-  if (!setupMovementActive) return null;
+// const movement = useMemo(() => {
+//   if (!setupMovementActive) return null;
+//   try {
+//     return computeMovement(
+//       { upper: teethOnly(segParts.upper), lower: teethOnly(segParts.lower) },
+//       { upper: teethOnly(setupParts.upper), lower: teethOnly(setupParts.lower) }
+//     );
+//   } catch (err) {
+//     console.error("Movement failed:", err);
+//     return null;
+//   }
+//   // eslint-disable-next-line react-hooks/exhaustive-deps
+// }, [setupMovementActive, segParts, setupParts]);
+
+
+// Compass: a tooth was clicked on Final Position
+const compassActive = view === "automaticSetup" && hasSetup && !!selectedTooth;
+
+// the slow part (Initial -> Final motion of every tooth), measured once per Automatic Setup result
+const setupMotions = useMemo(() => {
+  if (!setupMovementActive && !compassActive) return null;
   try {
-    return computeMovement(
+    return computeMotions(
       { upper: teethOnly(segParts.upper), lower: teethOnly(segParts.lower) },
       { upper: teethOnly(setupParts.upper), lower: teethOnly(setupParts.lower) }
     );
@@ -1246,7 +1274,50 @@ const movement = useMemo(() => {
     return null;
   }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-}, [setupMovementActive, segParts, setupParts]);
+}, [setupMovementActive || compassActive, segParts, setupParts]);
+
+// the table: always from Initial Position, with the compass moves included (cheap, so it follows every drag)
+const movement = useMemo(() => {
+  if (!setupMovementActive || !setupMotions) return null;
+  return movementFromMotions(setupMotions, toothEdits);
+}, [setupMovementActive, setupMotions, toothEdits]);
+
+// a new Automatic Setup result: forget the hand moves and the selected tooth
+useEffect(() => {
+  setToothEdits({});
+  setSelectedTooth(null);
+}, [setupParts]);
+
+// where the compass sits: crown center and tooth directions of the selected tooth, where it is now
+const compass = useMemo(() => {
+  const motion = compassActive && setupMotions ? setupMotions[selectedTooth] : null;
+  return motion ? compassFrame(motion, toothEdits[selectedTooth]) : null;
+}, [compassActive, setupMotions, selectedTooth, toothEdits]);
+const showCompass =
+  !!compass &&
+  (compass.jaw === "upper" ? showUpper && segVisible.upperTeeth : showLower && segVisible.lowerTeeth);
+
+// file name of the selected tooth (the Viewer draws it in yellow)
+const selectedPart = compassActive
+  ? [...teethOnly(setupParts.upper), ...teethOnly(setupParts.lower)].find((p) => toothId(p.name) === selectedTooth)?.name || null
+  : null;
+
+// click on a tooth: select it (gum / background: unselect)
+const handleToothPick = useCallback((partName) => {
+  setSelectedTooth(partName ? toothId(partName) : null);
+}, []);
+
+// one small step of an arrow / ring drag: add it to the selected tooth's extra move
+const handleCompassMove = useCallback(
+  (delta) => {
+    if (!selectedTooth) return;
+    setToothEdits((prev) => {
+      const old = prev[selectedTooth];
+      return { ...prev, [selectedTooth]: old ? delta.clone().multiply(old) : delta.clone() };
+    });
+  },
+  [selectedTooth]
+);
 
 // ---------------- Staging Movement table: values at the shown stage ----------------
 // "zero" = from stage 0 to the shown stage, "prev" = from the stage before to the shown stage
@@ -1572,6 +1643,12 @@ onToggleSuperimpose={handleToggleSuperimpose}
           onMeasurePick={handleMeasurePick}
           measureRecords={measureActive ? measureRecords : null}
           measurePending={measurePending}
+          toothPicking={view === "automaticSetup" && hasSetup && !(measureActive && measureMode)}
+          onToothPick={handleToothPick}
+          selectedPart={selectedPart}
+          compass={compass}
+          showCompass={showCompass}
+          onCompassMove={handleCompassMove}
 
         />
 

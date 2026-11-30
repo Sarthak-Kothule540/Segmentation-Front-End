@@ -7,12 +7,14 @@ import { TrackballControls, Line, Html } from "@react-three/drei";
 import { removeTeeth } from "./gumUtils.js";
 import { makeOcclusionGeometry, makeContactPatch } from "./occlusion.js";
 import { MeasureOverlay, MeasurePicker } from "./MeasureView.jsx";
+import { ToothCompass, ToothPicker } from "./ToothCompass.jsx";
 
 
 // ---- Colors and sizes ----
 const JAW_COLOR = "#F7E0C5"; //  raw scan
 const GUM_COLOR = "#D47575"; // gum after Segment
 const TEETH_COLOR = "#EEDBD8"; // teeth after Segment
+const SELECTED_TOOTH_COLOR = "#F5D49A"; // Compass: the tooth that was clicked on Final Position
 const LINE_COLOR = "green"; // LAT spline
 const HANDLE_COLOR = "#4a5cff"; // editable points
 
@@ -209,7 +211,8 @@ const IDENTITY_MATRIX = new THREE.Matrix4(); // tooth not moved (all views excep
 // }
 
 
-function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occlusion }) {
+// function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occlusion }) {
+function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occlusion, selectedPart = null }) {
   // Occlusion on: a vertex-colored copy of every tooth that comes close to the other jaw
   const occlusionGeos = useMemo(() => {
     if (!occlusion || !parts) return null;
@@ -301,7 +304,8 @@ function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occ
               userData={{ measure: true, part: p.name }} // Measurement can click on it
             >
               <meshStandardMaterial
-                color={occGeo ? "#ffffff" : gum ? GUM_COLOR : TEETH_COLOR}
+                // color={occGeo ? "#ffffff" : gum ? GUM_COLOR : TEETH_COLOR}
+                   color={occGeo ? "#ffffff" : gum ? GUM_COLOR : p.name === selectedPart ? SELECTED_TOOTH_COLOR : TEETH_COLOR}
                 vertexColors={!!occGeo}
                 side={THREE.DoubleSide}
                 polygonOffset
@@ -1121,6 +1125,12 @@ export default function Viewer({
   onMeasurePick, // called with { point, name, jaw, gum } for every clicked point
   measureRecords = null, // Measurement: the finished measurements of this view (measurement.js)
   measurePending = null, // Measurement: the points already clicked for the measurement being made
+    toothPicking = false, // Compass: Final Position is shown, so a click on a tooth selects it
+  onToothPick, // Compass: called with the clicked tooth's file name, or null (gum / background)
+  selectedPart = null, // Compass: file name of the selected tooth (drawn in yellow)
+  compass = null, // Compass: { center, axes, jaw } of the selected tooth (compassFrame in movement.js)
+  showCompass = true, // Compass: false while the selected tooth's jaw or teeth are hidden
+  onCompassMove, // Compass: called with a small move (THREE.Matrix4) while an arrow or ring is dragged
 
 }) {
   const modelRef = useRef();
@@ -1151,6 +1161,7 @@ export default function Viewer({
             showTeeth={segVisible.upperTeeth}
             showGum={segVisible.upperGum}
             occlusion={occlusion ? occlusion.upper : null}
+            selectedPart={selectedPart}
             active={showUpper}
             dragging={dragging}
             onMoveDrag={onMoveDrag}
@@ -1185,6 +1196,7 @@ export default function Viewer({
             showTeeth={segVisible.lowerTeeth}
             showGum={segVisible.lowerGum}
             occlusion={occlusion ? occlusion.lower : null}
+            selectedPart={selectedPart}
             active={showLower}
             dragging={dragging}
             onMoveDrag={onMoveDrag}
@@ -1230,7 +1242,11 @@ export default function Viewer({
           shown={(w) => (w.jaw === "upper" ? showUpper : showLower) && segVisible[w.jaw + (w.gum ? "Gum" : "Teeth")]}
         />
       )}
-      <MeasurePicker modelRef={modelRef} active={measurePicking} onPick={onMeasurePick} />
+      {/* <MeasurePicker modelRef={modelRef} active={measurePicking} onPick={onMeasurePick} /> */}
+     
+      {/* Compass: click a tooth on Final Position, then drag the arrows (slide) or rings (turn) */}
+      <ToothPicker modelRef={modelRef} active={toothPicking} onPick={onToothPick} />
+      {compass && <ToothCompass frame={compass} show={showCompass} onMove={onCompassMove} />}      
 
       {/* the LAT splines, hidden together with their jaw */}
       <group visible={showUpper }>
