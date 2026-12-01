@@ -1825,7 +1825,7 @@ onToggleSuperimpose={handleToggleSuperimpose}
         {sliceActive && sliceData && sliceResult && (
           <>
             <SliceControls value={sliceValue} onChange={setSliceValue} onExit={() => setShowSlice(false)} cut={sliceResult} />
-            <SlicePanel data={sliceData} cut={sliceResult} />
+            <SlicePanel data={sliceData} cut={sliceResult} top={76}/>
           </>
         )}
 

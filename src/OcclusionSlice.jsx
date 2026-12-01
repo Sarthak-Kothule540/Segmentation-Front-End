@@ -508,8 +508,11 @@ export function SlicePanel({ data, cut, top = 16 }) {
 const styles = {
   numbers: {
     position: "absolute",
-    top: 16,
-    left: 20,
+    // top: 16,
+    // left: 20,
+    top: 4,
+    right: 16,
+    width: 280,
     fontSize: 15,
     lineHeight: 1.7,
     color: "#ffffff",
