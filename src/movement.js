@@ -361,8 +361,12 @@ export function compassFrame(motion, edit) {
   const T = totalMotion(motion, edit);
   const R = new THREE.Matrix3().setFromMatrix4(T);
   const f = motion.frame;
-  return {
+  // return {
+  //   jaw: f.jaw,
+  //   center: f.center.clone().applyMatrix4(T),
+    return {
     jaw: f.jaw,
+    reading: readMovement(f, T), // the tooth's row of the Movement table (from Initial Position)
     center: f.center.clone().applyMatrix4(T),
     axes: [f.m, f.b, f.o].map((a) => a.clone().applyMatrix3(R).normalize()),
   };

@@ -8,9 +8,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { useThree } from "@react-three/fiber";
+import { Line, Html } from "@react-three/drei";
 
-// const COMPASS_COLOR = "#7b6cf0"; // purple, like the reference picture
-// const COMPASS_ACTIVE_COLOR = "#ffb238"; // the arrow / ring under the mouse or being dragged
 // one color per axis: X = mesial/distal (red), Y = buccal/lingual (green), Z = up/down (blue)
 // a ring has the color of the axis it turns around
 const AXIS_COLORS = ["#e53935", "#43a047", "#1e6fe8"];
@@ -22,6 +21,11 @@ const RING_GRAB_MM = 0.9; // invisible thicker ring around it, so it is easy to 
 const ARROW_DIST_MM = 9; // the arrow heads sit this far from the crown center (mm)
 const ARROW_LENGTH_MM = 2.6; // length of one arrow head (mm)
 const ARROW_RADIUS_MM = 0.9; // half width of one arrow head (mm)
+const VALUE_GAP_MM = 3.5; // the value label sits this far past an arrow head / outside a ring (mm)
+// which number of the Movement table each handle shows (movement.js readMovement order:
+// 0 up/down, 1 mesial/distal, 2 buccal/lingual, 3 rotation, 4 torque, 5 angulation)
+const ARROW_VALUE = [1, 2, 0]; // X arrows -> mesial/distal, Y arrows -> buccal/lingual, Z arrows -> up/down
+const RING_VALUE = [4, 5, 3]; // X ring -> torque, Y ring -> angulation, Z ring -> rotation
 const CLICK_PX = 5; // a mouse press that moves more than this is a turn of the model, not a click
 
 // a press on the compass must not also select / unselect a tooth (ToothPicker reads this)
@@ -113,6 +117,7 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
   const raycaster = useMemo(() => new THREE.Raycaster(), []);
   const [hover, setHover] = useState(null); // "a0+" / "r1" ... the handle under the mouse
   const [dragKey, setDragKey] = useState(null); // the handle being dragged
+  const [drag, setDrag] = useState(null); // { kind, i, start, dir }: for the value label and the line while dragging
   const onMoveRef = useRef(onMove);
   onMoveRef.current = onMove;
 
@@ -138,9 +143,9 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
   useEffect(() => () => stopRef.current && stopRef.current(), []);
 
   if (!frame) return null;
-  const { center, axes } = frame;
+  const { center, axes, reading } = frame;
 
-  const startDrag = (e, kind, i, key) => {
+  const startDrag = (e, kind, i, key, sign = 1) => {
     if (e.button !== undefined && e.button !== 0) return;
     e.stopPropagation();
     if (controls) controls.enabled = false; // the model does not turn while the tooth is dragged
@@ -155,6 +160,9 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
       kind === "move"
         ? lineParam(rayFromMouse(e.nativeEvent, el, camera, raycaster), c0, a0)
         : planeVector(rayFromMouse(e.nativeEvent, el, camera, raycaster), c0, a0);
+    // arrows: the label goes past the grabbed arrow head; rings: next to the point where the ring was grabbed
+    const dir = kind === "move" ? a0.clone().multiplyScalar(sign) : last && last.lengthSq() > 1e-6 ? last.clone().normalize() : null;
+    setDrag({ kind, i, start: c0, dir });
 
     const onPointerMove = (ev) => {
       const ray = rayFromMouse(ev, el, camera, raycaster);
@@ -194,14 +202,15 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
       compassPress.active = false;
       stopRef.current = null;
       setDragKey(null);
+      setDrag(null);
     };
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", stop);
     stopRef.current = stop;
   };
 
-  const handlers = (kind, i, key) => ({
-    onPointerDown: (e) => startDrag(e, kind, i, key),
+  const handlers = (kind, i, key, sign) => ({
+    onPointerDown: (e) => startDrag(e, kind, i, key, sign),
     onPointerOver: (e) => {
       e.stopPropagation();
       setHover(key);
@@ -213,7 +222,7 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
     },
   });
 
-  const material = (key,i) => (
+  const material = (key, i) => (
     <meshBasicMaterial
       color={dragKey === key || (!dragKey && hover === key) ? COMPASS_ACTIVE_COLOR : AXIS_COLORS[i]}
       transparent
@@ -234,7 +243,7 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
             {/* ring: turn around this axis */}
             <group position={center} quaternion={ringQ}>
               <mesh geometry={ringGeo} renderOrder={30} raycast={noRaycast}>
-                {material(rKey,i)}
+                {material(rKey, i)}
               </mesh>
               {show && <mesh geometry={ringGrabGeo} renderOrder={30} {...handlers("turn", i, rKey)}>{grabMaterial}</mesh>}
             </group>
@@ -248,15 +257,66 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
               return (
                 <group key={sign} position={pos} quaternion={q}>
                   <mesh geometry={coneGeo} renderOrder={31} raycast={noRaycast}>
-                    {material(aKey,i)}
+                    {material(aKey, i)}
                   </mesh>
-                  {show && <mesh geometry={coneGrabGeo} renderOrder={31} {...handlers("move", i, aKey)}>{grabMaterial}</mesh>}
+                  {show && <mesh geometry={coneGrabGeo} renderOrder={31} {...handlers("move", i, aKey, sign)}>{grabMaterial}</mesh>}
                 </group>
               );
             })}
           </group>
         );
       })}
+
+      {/* while dragging: the value from Initial Position (mm or degrees) next to the handle,
+          and for an arrow a dashed line from where the crown center was when the drag started */}
+      {show && drag && reading && <DragValue drag={drag} center={center} reading={reading} />}
     </group>
+  );
+}
+
+// the value label (and the line for arrows) shown while an arrow or ring is dragged
+function DragValue({ drag, center, reading }) {
+  const color = AXIS_COLORS[drag.i];
+  const index = drag.kind === "move" ? ARROW_VALUE[drag.i] : RING_VALUE[drag.i];
+  const value = reading.values[index];
+  const text =
+    drag.kind === "move" ? `${value.toFixed(2)} mm ${reading.letters[index]}` : `${value.toFixed(1)}° ${reading.letters[index]}`;
+  const dist = drag.kind === "move" ? ARROW_DIST_MM + ARROW_LENGTH_MM + VALUE_GAP_MM : RING_RADIUS_MM + VALUE_GAP_MM;
+  const labelPos = drag.dir ? center.clone().addScaledVector(drag.dir, dist) : center;
+  const moved = drag.start.distanceTo(center) > 0.01;
+  return (
+    <>
+      {drag.kind === "move" && moved && (
+        <Line
+          points={[drag.start, center]}
+          color={color}
+          lineWidth={2}
+          dashed
+          dashSize={0.5}
+          gapSize={0.3}
+          depthTest={false}
+          renderOrder={32}
+        />
+      )}
+      <Html position={labelPos} center style={{ pointerEvents: "none" }} zIndexRange={[20, 0]}>
+        <div
+          style={{
+            padding: "3px 8px",
+            background: "#fff",
+            border: `2px solid ${color}`,
+            borderRadius: 4,
+            fontSize: 13,
+            fontWeight: 700,
+            fontFamily: "Roboto, Arial, sans-serif",
+            color: "#222",
+            whiteSpace: "nowrap",
+            boxShadow: "0 1px 4px rgba(0, 0, 0, 0.25)",
+            userSelect: "none",
+          }}
+        >
+          {text}
+        </div>
+      </Html>
+    </>
   );
 }
