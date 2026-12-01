@@ -8,6 +8,7 @@ import { removeTeeth } from "./gumUtils.js";
 import { makeOcclusionGeometry, makeContactPatch } from "./occlusion.js";
 import { MeasureOverlay, MeasurePicker } from "./MeasureView.jsx";
 import { ToothCompass, ToothPicker } from "./ToothCompass.jsx";
+import { SliceScene } from "./OcclusionSlice.jsx";
 
 
 // ---- Colors and sizes ----
@@ -1131,7 +1132,8 @@ export default function Viewer({
   compass = null, // Compass: { center, axes, jaw } of the selected tooth (compassFrame in movement.js)
   showCompass = true, // Compass: false while the selected tooth's jaw or teeth are hidden
   onCompassMove, // Compass: called with a small move (THREE.Matrix4) while an arrow or ring is dragged
-  onCompassDragStart, // Compass: called when an arrow or ring is pressed (for Undo / Redo)
+  // onCompassDragStart, // Compass: called when an arrow or ring is pressed (for Undo / Redo)
+    slice = null, // Occlusion Sliding: { data, cut } (OcclusionSlice.jsx); while on, only the cut teeth are drawn
 
 }) {
   const modelRef = useRef();
@@ -1151,7 +1153,8 @@ export default function Viewer({
       <hemisphereLight args={["#ffeedd", "#888888", 0.2]} />
 
       {/* the scans (the camera fits to this group) */}
-      <group ref={modelRef}>
+      {/* <group ref={modelRef}> */}
+            <group ref={modelRef} visible={!slice}>
         <group visible={showUpper} userData={{ jaw: "upper" }}>
            <group visible={!resultMeshes.upper}> 
           
@@ -1232,6 +1235,10 @@ export default function Viewer({
     fitKey={fitKey}
   />
 )} */}
+
+      {/* Occlusion Sliding: teeth only (no gum), cut by the wall the slider moves */}
+      {slice && <SliceScene slice={slice} showUpper={showUpper} showLower={showLower} />}
+
 
 
       {/* Measurement: dashed lines, X marks and values (outside the model group, so the camera fit ignores them) */}

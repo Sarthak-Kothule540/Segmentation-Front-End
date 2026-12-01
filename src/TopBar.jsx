@@ -15520,6 +15520,8 @@ export default function TopBar({
   onToggleBolton,
   showMeasure,
   onToggleMeasure,
+  showSlice,
+  onToggleSlice,
   onStaging,
 
 }) {
@@ -15906,6 +15908,19 @@ const confirmFileDialog = () => {
   onMouseLeave={toolHoverOff}
 >
   Measurement
+</button>
+
+<button
+  data-bg={showSlice ? DONE_COLOR : "transparent"}
+  style={{
+    ...styles.toolButton,
+    background: showSlice ? DONE_COLOR : "transparent",
+  }}
+  onClick={onToggleSlice}
+  onMouseEnter={toolHoverOn}
+  onMouseLeave={toolHoverOff}
+>
+  Occlusion Sliding
 </button>
 
 

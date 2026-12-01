@@ -19,6 +19,7 @@ import { computeBolton } from "./bolton.js";
 import BoltonPanel from "./BoltonPanel.jsx";
 import { MEASURE_POINTS, makeRecord } from "./measurement.js";
 import MeasurementPanel from "./MeasurementPanel.jsx";
+import { buildSliceData, sliceCut, SliceControls, SlicePanel } from "./OcclusionSlice.jsx";
 
 
 // import { loadLatCurves, loadStlParts, saveLatCurve } from "./latUtils.js";
@@ -212,6 +213,8 @@ const dragStepRef = useRef(false); // Compass: true from the press of an arrow/r
 const [showRoot, setShowRoot] = useState(false); // Root view on/off (gum hidden, a root under every crown)
 const [showBolton, setShowBolton] = useState(false); // Bolton table + width line on the arch on/off
 const [showMeasure, setShowMeasure] = useState(false); // Measurement panel on/off
+const [showSlice, setShowSlice] = useState(false); // Occlusion Sliding on/off
+const [sliceValue, setSliceValue] = useState(0); // Occlusion Sliding: slider 0..100 (left back teeth -> front -> right back teeth)
 const [measureMode, setMeasureMode] = useState(null); // Measurement tool in use: null, "distance" or "angle"
 const [measurePending, setMeasurePending] = useState([]); // points clicked so far for the measurement being made
 const [measurements, setMeasurements] = useState([]); // all finished measurements (each one remembers its view)
@@ -1612,6 +1615,54 @@ const clearMeasureRecords = () => {
   setMeasurePending([]);
 };
 
+// ---------------- Occlusion Sliding: a cutting wall slides along the arch (OcclusionSlice.jsx) ----------------
+// works on Initial Position and Final Position; the gum is hidden, only the teeth are shown
+const sliceSource = view === "segment" || view === "automaticSetup" ? viewParts : null;
+const sliceActive =
+  showSlice && !!sliceSource && teethOnly(sliceSource.upper).length + teethOnly(sliceSource.lower).length > 0;
+
+// the arch line and the teeth: once per result (and again when a tooth is moved with the Compass)
+const sliceData = useMemo(() => {
+  if (!sliceActive) return null;
+  try {
+    return buildSliceData({ upper: teethOnly(sliceSource.upper), lower: teethOnly(sliceSource.lower) });
+  } catch (err) {
+    console.error("Occlusion Sliding failed:", err);
+    return null;
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [sliceActive, view, segParts, setupParts, toothEdits]);
+
+// where the wall is now, which teeth it goes through and the red outline of the cut
+const sliceResult = useMemo(() => (sliceData ? sliceCut(sliceData, sliceValue) : null), [sliceData, sliceValue]);
+
+const handleToggleSlice = () => {
+  if (busy) return;
+  if (sliceActive) {
+    setShowSlice(false);
+    return;
+  }
+  if (!hasSetup) {
+    alert("Occlusion Sliding needs the teeth. Please do Automatic Setup first.");
+    return;
+  }
+  if (view !== "segment" && view !== "automaticSetup") setView("automaticSetup");
+  // the other tools are put away so they do not cover the cut
+  setShowMovement(false);
+  setShowBolton(false);
+  setShowMeasure(false);
+  setMeasureMode(null);
+  setShowOcclusion(false);
+  setShowRoot(false);
+  setSelectedTooth(null);
+  setShowUpper(true); // both jaws (Bolton may have hidden the upper jaw)
+  setShowLower(true);
+  setSliceValue(0);
+  setShowSlice(true);
+};
+
+
+
 const viewLabels = view === "segment" ? toothLabels : NO_LABELS;
 const viewTrimlines = view === "generateTrimline" ? trimlines : NO_RESULT;
 const viewResults =
@@ -1668,6 +1719,8 @@ onToggleSuperimpose={handleToggleSuperimpose}
       onToggleBolton={handleToggleBolton}
       showMeasure={measureActive}
       onToggleMeasure={handleToggleMeasure}
+        showSlice={sliceActive}
+      onToggleSlice={handleToggleSlice}
       onStaging={handleStaging}
         setupReady={doneSteps.automaticSetup}
         view={view}
@@ -1715,13 +1768,15 @@ onToggleSuperimpose={handleToggleSuperimpose}
           onMeasurePick={handleMeasurePick}
           measureRecords={measureActive ? measureRecords : null}
           measurePending={measurePending}
-          toothPicking={view === "automaticSetup" && hasSetup && !(measureActive && measureMode)}
+          // toothPicking={view === "automaticSetup" && hasSetup && !(measureActive && measureMode)}
+          toothPicking={view === "automaticSetup" && hasSetup && !(measureActive && measureMode) && !sliceActive}
           onToothPick={handleToothPick}
           selectedPart={selectedPart}
           compass={compass}
           showCompass={showCompass}
           onCompassMove={handleCompassMove}
           onCompassDragStart={handleCompassDragStart}
+           slice={sliceActive && sliceData && sliceResult ? { data: sliceData, cut: sliceResult } : null}
 
 
         />
@@ -1765,6 +1820,16 @@ onToggleSuperimpose={handleToggleSuperimpose}
           />
         )}
 
+
+                {/* Occlusion Sliding: tooth numbers top left, slider + Exit at the bottom, upper / lower arch on the right */}
+        {sliceActive && sliceData && sliceResult && (
+          <>
+            <SliceControls value={sliceValue} onChange={setSliceValue} onExit={() => setShowSlice(false)} cut={sliceResult} />
+            <SlicePanel data={sliceData} cut={sliceResult} />
+          </>
+        )}
+
+
         {/* Staging timeline at the bottom: first, previous, play, next, last + the stage ruler */}
         {staging && (
           <StagingBar
@@ -1779,7 +1844,7 @@ onToggleSuperimpose={handleToggleSuperimpose}
             onPause={() => setPlaying(false)}
           />
         )}
-
+        {!sliceActive && ( // hidden while Occlusion Sliding is on (its side panel sits there)
         <VisibilityButtons
           showUpper={showUpper}
           showLower={showLower}
@@ -1798,6 +1863,7 @@ onToggleSuperimpose={handleToggleSuperimpose}
            showNumbers={showNumbers}
             onToggleNumbers={() => setShowNumbers((v) => !v)}
         />
+        )}
       </div>
     </div>
   );
