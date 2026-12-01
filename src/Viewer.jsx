@@ -1131,6 +1131,7 @@ export default function Viewer({
   compass = null, // Compass: { center, axes, jaw } of the selected tooth (compassFrame in movement.js)
   showCompass = true, // Compass: false while the selected tooth's jaw or teeth are hidden
   onCompassMove, // Compass: called with a small move (THREE.Matrix4) while an arrow or ring is dragged
+  onCompassDragStart, // Compass: called when an arrow or ring is pressed (for Undo / Redo)
 
 }) {
   const modelRef = useRef();
@@ -1246,7 +1247,8 @@ export default function Viewer({
      
       {/* Compass: click a tooth on Final Position, then drag the arrows (slide) or rings (turn) */}
       <ToothPicker modelRef={modelRef} active={toothPicking} onPick={onToothPick} />
-      {compass && <ToothCompass frame={compass} show={showCompass} onMove={onCompassMove} />}      
+      {/* {compass && <ToothCompass frame={compass} show={showCompass} onMove={onCompassMove} />}       */}
+            {compass && <ToothCompass frame={compass} show={showCompass} onMove={onCompassMove} onDragStart={onCompassDragStart} />}
 
       {/* the LAT splines, hidden together with their jaw */}
       <group visible={showUpper }>

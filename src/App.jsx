@@ -206,6 +206,9 @@ const [showOcclusion, setShowOcclusion] = useState(false); // occlusion contact 
 const [showMovement, setShowMovement] = useState(false); // Movement table on/off
 const [selectedTooth, setSelectedTooth] = useState(null); // Compass: tooth number ("11") clicked on Final Position, or null
 const [toothEdits, setToothEdits] = useState({}); // Compass: extra move of each tooth on top of Final Position { "11": Matrix4 }
+const [editHistory, setEditHistory] = useState({ undo: [], redo: [] }); // Compass: earlier / undone states, one per drag
+const dragStepRef = useRef(false); // Compass: true from the press of an arrow/ring until its first move
+
 const [showRoot, setShowRoot] = useState(false); // Root view on/off (gum hidden, a root under every crown)
 const [showBolton, setShowBolton] = useState(false); // Bolton table + width line on the arch on/off
 const [showMeasure, setShowMeasure] = useState(false); // Measurement panel on/off
@@ -1283,9 +1286,16 @@ const movement = useMemo(() => {
 }, [setupMovementActive, setupMotions, toothEdits]);
 
 // a new Automatic Setup result: forget the hand moves and the selected tooth
+// useEffect(() => {
+//   setToothEdits({});
+//   setSelectedTooth(null);
+// }, [setupParts]);
+
+// a new Automatic Setup result: forget the hand moves, the selected tooth and the Undo / Redo steps
 useEffect(() => {
   setToothEdits({});
   setSelectedTooth(null);
+  setEditHistory({ undo: [], redo: [] });
 }, [setupParts]);
 
 // where the compass sits: crown center and tooth directions of the selected tooth, where it is now
@@ -1308,16 +1318,78 @@ const handleToothPick = useCallback((partName) => {
 }, []);
 
 // one small step of an arrow / ring drag: add it to the selected tooth's extra move
+// const handleCompassMove = useCallback(
+//   (delta) => {
+//     if (!selectedTooth) return;
+//     setToothEdits((prev) => {
+//       const old = prev[selectedTooth];
+//       return { ...prev, [selectedTooth]: old ? delta.clone().multiply(old) : delta.clone() };
+//     });
+//   },
+//   [selectedTooth]
+// );
+
+// an arrow / ring was pressed: the first real move of this drag will save one Undo step
+const handleCompassDragStart = useCallback(() => {
+  dragStepRef.current = true;
+}, []);
+
+// one small step of an arrow / ring drag: add it to the selected tooth's extra move
 const handleCompassMove = useCallback(
   (delta) => {
     if (!selectedTooth) return;
+    if (dragStepRef.current) {
+      // the state before this drag becomes one Undo step; a new move clears Redo
+      dragStepRef.current = false;
+      setEditHistory((h) => ({ undo: [...h.undo, { edits: toothEdits, tooth: selectedTooth }], redo: [] }));
+    }
     setToothEdits((prev) => {
       const old = prev[selectedTooth];
       return { ...prev, [selectedTooth]: old ? delta.clone().multiply(old) : delta.clone() };
     });
   },
-  [selectedTooth]
+  [selectedTooth, toothEdits]
 );
+
+// Undo / Redo: go back to the state before the last drag, or forward again (the table follows)
+const canUndo = view === "automaticSetup" && editHistory.undo.length > 0;
+const canRedo = view === "automaticSetup" && editHistory.redo.length > 0;
+const handleUndo = () => {
+  if (!canUndo) return;
+  const step = editHistory.undo[editHistory.undo.length - 1];
+  setEditHistory({ undo: editHistory.undo.slice(0, -1), redo: [...editHistory.redo, { edits: toothEdits, tooth: step.tooth }] });
+  setToothEdits(step.edits);
+  setSelectedTooth(step.tooth); // show the compass on the tooth that changed
+};
+const handleRedo = () => {
+  if (!canRedo) return;
+  const step = editHistory.redo[editHistory.redo.length - 1];
+  setEditHistory({ undo: [...editHistory.undo, { edits: toothEdits, tooth: step.tooth }], redo: editHistory.redo.slice(0, -1) });
+  setToothEdits(step.edits);
+  setSelectedTooth(step.tooth);
+};
+
+// keyboard: Ctrl+Z = Undo, Ctrl+Y or Ctrl+Shift+Z = Redo (on Final Position, not while typing in a box)
+const undoKeysRef = useRef(null);
+undoKeysRef.current = { handleUndo, handleRedo };
+useEffect(() => {
+  if (view !== "automaticSetup") return;
+  const onKey = (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const tag = (e.target && e.target.tagName) || "";
+    if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+    const k = e.key.toLowerCase();
+    if (k === "z" && !e.shiftKey) {
+      e.preventDefault();
+      undoKeysRef.current.handleUndo();
+    } else if (k === "y" || (k === "z" && e.shiftKey)) {
+      e.preventDefault();
+      undoKeysRef.current.handleRedo();
+    }
+  };
+  window.addEventListener("keydown", onKey);
+  return () => window.removeEventListener("keydown", onKey);
+}, [view]);
 
 // ---------------- Staging Movement table: values at the shown stage ----------------
 // "zero" = from stage 0 to the shown stage, "prev" = from the stage before to the shown stage
@@ -1649,6 +1721,8 @@ onToggleSuperimpose={handleToggleSuperimpose}
           compass={compass}
           showCompass={showCompass}
           onCompassMove={handleCompassMove}
+          onCompassDragStart={handleCompassDragStart}
+
 
         />
 
@@ -1725,6 +1799,48 @@ onToggleSuperimpose={handleToggleSuperimpose}
             onToggleNumbers={() => setShowNumbers((v) => !v)}
         />
       </div>
+    </div>
+  );
+}
+
+// ---------------- Compass Undo / Redo buttons (bottom middle of the 3D view) ----------------
+function UndoRedoButtons({ canUndo, canRedo, onUndo, onRedo }) {
+  const button = (enabled) => ({
+    display: "flex",
+    alignItems: "center",
+    gap: 6,
+    padding: "6px 14px",
+    fontSize: 13,
+    fontFamily: "Roboto, Arial, sans-serif",
+    color: enabled ? "#222" : "#aaa",
+    background: "#fff",
+    border: "1px solid #d0d0d0",
+    borderRadius: 4,
+    cursor: enabled ? "pointer" : "default",
+  });
+  return (
+    <div
+      style={{
+        position: "absolute",
+        left: "50%",
+        bottom: 16,
+        transform: "translateX(-50%)",
+        display: "flex",
+        gap: 8,
+        padding: 6,
+        background: "rgba(255, 255, 255, 0.9)",
+        borderRadius: 6,
+        boxShadow: "0 2px 10px rgba(0, 0, 0, 0.2)",
+        zIndex: 6,
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <button style={button(canUndo)} disabled={!canUndo} onClick={onUndo} title="Undo (Ctrl+Z)">
+        ↶ Undo
+      </button>
+      <button style={button(canRedo)} disabled={!canRedo} onClick={onRedo} title="Redo (Ctrl+Y)">
+        Redo ↷
+      </button>
     </div>
   );
 }

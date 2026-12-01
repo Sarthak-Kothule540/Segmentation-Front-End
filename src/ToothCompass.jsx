@@ -103,7 +103,8 @@ export function ToothPicker({ modelRef, active, onPick }) {
 
 // frame: { center: Vector3, axes: [mesial, buccal, occlusal] } (compassFrame in movement.js)
 // onMove(deltaMatrix): one small step of the drag, in world space
-export function ToothCompass({ frame, show = true, onMove }) {
+// onDragStart(): an arrow or ring was pressed (App starts a new Undo step there)
+export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
   const { gl, camera, controls } = useThree();
   const raycaster = useMemo(() => new THREE.Raycaster(), []);
   const [hover, setHover] = useState(null); // "a0+" / "r1" ... the handle under the mouse
@@ -140,6 +141,7 @@ export function ToothCompass({ frame, show = true, onMove }) {
     e.stopPropagation();
     if (controls) controls.enabled = false; // the model does not turn while the tooth is dragged
     compassPress.active = true;
+    if (onDragStart) onDragStart();
     setDragKey(key);
 
     const el = gl.domElement;
