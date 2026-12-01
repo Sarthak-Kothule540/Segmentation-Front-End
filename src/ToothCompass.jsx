@@ -185,6 +185,8 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
         }
         const ang = angleAround(last, v, a0);
         last = v;
+        const nowDir = v.clone().normalize();
+        setDrag((d) => (d ? { ...d, dir: nowDir } : d)); // the angle marker follows the mouse on the ring
         if (ang !== 0) {
           // turn around the axis through the crown center
           const m = new THREE.Matrix4()
@@ -269,21 +271,73 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
 
       {/* while dragging: the value from Initial Position (mm or degrees) next to the handle,
           and for an arrow a dashed line from where the crown center was when the drag started */}
-      {show && drag && reading && <DragValue drag={drag} center={center} reading={reading} />}
+      {show && drag && reading && <DragValue drag={drag} center={center} reading={reading} axes={axes} />}
     </group>
   );
 }
 
-// the value label (and the line for arrows) shown while an arrow or ring is dragged
-function DragValue({ drag, center, reading }) {
+// rings: which way (+1 / -1) a turn around the ring's axis makes the table value grow toward its first letter
+// (torque B, angulation M, rotation O); worked out from the tooth axes, see readMovement in movement.js
+const RING_FIRST_LETTER = ["B", "M", "O"];
+function ringSign(i, [m, b, o]) {
+  const c = new THREE.Vector3();
+  if (i === 0) return Math.sign(c.crossVectors(m, o).dot(b)) || 1; // around X: torque
+  if (i === 1) return Math.sign(c.crossVectors(b, o).dot(m)) || 1; // around Y: angulation
+  return Math.sign(c.crossVectors(o, m).dot(b)) || 1; // around Z: rotation
+}
+
+// rings: the angle marker from the Initial Position to now: a dashed line (Initial), a solid line (now)
+// and a see-through slice between them, all in the axis color
+function AngleMarker({ center, axis, nowDir, angle, color }) {
+  const steps = Math.max(2, Math.ceil(Math.abs(angle) / (Math.PI / 60)));
+  const { fan, arc, startDir } = useMemo(() => {
+    // Initial direction = the direction now, turned back by the angle
+    const start = nowDir.clone().applyAxisAngle(axis, -angle);
+    const pts = [];
+    for (let k = 0; k <= steps; k++) {
+      const d = start.clone().applyAxisAngle(axis, (angle * k) / steps);
+      pts.push(center.clone().addScaledVector(d, RING_RADIUS_MM));
+    }
+    const pos = [];
+    for (let k = 0; k < steps; k++) pos.push(...center.toArray(), ...pts[k].toArray(), ...pts[k + 1].toArray());
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    return { fan: g, arc: pts, startDir: start };
+  }, [center, axis, nowDir, angle, steps]);
+  useEffect(() => () => fan.dispose(), [fan]);
+  const lineProps = { color, lineWidth: 2, depthTest: false, renderOrder: 32 };
+  return (
+    <>
+      <mesh geometry={fan} renderOrder={31} raycast={noRaycast}>
+        <meshBasicMaterial color={color} transparent opacity={0.25} side={THREE.DoubleSide} depthTest={false} depthWrite={false} />
+      </mesh>
+      <Line points={arc} {...lineProps} lineWidth={3} />
+      <Line points={[center, center.clone().addScaledVector(startDir, RING_RADIUS_MM)]} {...lineProps} dashed dashSize={0.5} gapSize={0.3} />
+      <Line points={[center, center.clone().addScaledVector(nowDir, RING_RADIUS_MM)]} {...lineProps} />
+    </>
+  );
+}
+
+// the value label (and the line for arrows, the angle marker for rings) shown while an arrow or ring is dragged
+function DragValue({ drag, center, reading, axes }) {
   const color = AXIS_COLORS[drag.i];
   const index = drag.kind === "move" ? ARROW_VALUE[drag.i] : RING_VALUE[drag.i];
   const value = reading.values[index];
   const text =
     drag.kind === "move" ? `${value.toFixed(2)} mm ${reading.letters[index]}` : `${value.toFixed(1)}° ${reading.letters[index]}`;
   const dist = drag.kind === "move" ? ARROW_DIST_MM + ARROW_LENGTH_MM + VALUE_GAP_MM : RING_RADIUS_MM + VALUE_GAP_MM;
-  const labelPos = drag.dir ? center.clone().addScaledVector(drag.dir, dist) : center;
   const moved = drag.start.distanceTo(center) > 0.01;
+
+  // rings: the angle from the Initial Position, signed, around the ring's axis (radians)
+  let angle = 0;
+  if (drag.kind === "turn" && drag.dir) {
+    const signed = reading.letters[index] === RING_FIRST_LETTER[drag.i] ? value : -value;
+    angle = ((signed * Math.PI) / 180) * ringSign(drag.i, axes);
+  }
+  // the label sits past the arrow head, or in the middle of the angle slice
+  const labelDir =
+    drag.kind === "turn" && drag.dir ? drag.dir.clone().applyAxisAngle(axes[drag.i], -angle / 2) : drag.dir;
+  const labelPos = labelDir ? center.clone().addScaledVector(labelDir, dist) : center;
   return (
     <>
       {drag.kind === "move" && moved && (
@@ -297,6 +351,9 @@ function DragValue({ drag, center, reading }) {
           depthTest={false}
           renderOrder={32}
         />
+      )}
+      {drag.kind === "turn" && drag.dir && Math.abs(angle) > 0.002 && (
+        <AngleMarker center={center} axis={axes[drag.i]} nowDir={drag.dir} angle={angle} color={color} />
       )}
       <Html position={labelPos} center style={{ pointerEvents: "none" }} zIndexRange={[20, 0]}>
         <div
