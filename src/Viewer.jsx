@@ -1244,6 +1244,7 @@ export default function Viewer({
         />
       )}
       {/* <MeasurePicker modelRef={modelRef} active={measurePicking} onPick={onMeasurePick} /> */}
+            <MeasurePicker modelRef={modelRef} active={measurePicking} onPick={onMeasurePick} />
      
       {/* Compass: click a tooth on Final Position, then drag the arrows (slide) or rings (turn) */}
       <ToothPicker modelRef={modelRef} active={toothPicking} onPick={onToothPick} />
