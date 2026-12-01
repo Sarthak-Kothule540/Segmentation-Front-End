@@ -1133,6 +1133,7 @@ export default function Viewer({
   showCompass = true, // Compass: false while the selected tooth's jaw or teeth are hidden
   onCompassMove, // Compass: called with a small move (THREE.Matrix4) while an arrow or ring is dragged
   // onCompassDragStart, // Compass: called when an arrow or ring is pressed (for Undo / Redo)
+    onCompassDragStart, // Compass: called when an arrow or ring is pressed (for Undo / Redo)
     slice = null, // Occlusion Sliding: { data, cut } (OcclusionSlice.jsx); while on, only the cut teeth are drawn
 
 }) {
