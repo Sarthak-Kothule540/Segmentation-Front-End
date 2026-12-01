@@ -9,8 +9,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { useThree } from "@react-three/fiber";
 
-const COMPASS_COLOR = "#7b6cf0"; // purple, like the reference picture
-const COMPASS_ACTIVE_COLOR = "#ffb238"; // the arrow / ring under the mouse or being dragged
+// const COMPASS_COLOR = "#7b6cf0"; // purple, like the reference picture
+// const COMPASS_ACTIVE_COLOR = "#ffb238"; // the arrow / ring under the mouse or being dragged
+// one color per axis: X = mesial/distal (red), Y = buccal/lingual (green), Z = up/down (blue)
+// a ring has the color of the axis it turns around
+const AXIS_COLORS = ["#e53935", "#43a047", "#1e6fe8"];
+const COMPASS_ACTIVE_COLOR = "#ffd400"; // the arrow / ring under the mouse or being dragged (yellow)
 const COMPASS_OPACITY = 0.9;
 const RING_RADIUS_MM = 6.5; // size of the rings (mm)
 const RING_TUBE_MM = 0.16; // thickness of a ring line (mm)
@@ -209,9 +213,9 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
     },
   });
 
-  const material = (key) => (
+  const material = (key,i) => (
     <meshBasicMaterial
-      color={dragKey === key || (!dragKey && hover === key) ? COMPASS_ACTIVE_COLOR : COMPASS_COLOR}
+      color={dragKey === key || (!dragKey && hover === key) ? COMPASS_ACTIVE_COLOR : AXIS_COLORS[i]}
       transparent
       opacity={COMPASS_OPACITY}
       depthTest={false} // always on top, so it can be grabbed even behind other teeth
@@ -230,7 +234,7 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
             {/* ring: turn around this axis */}
             <group position={center} quaternion={ringQ}>
               <mesh geometry={ringGeo} renderOrder={30} raycast={noRaycast}>
-                {material(rKey)}
+                {material(rKey,i)}
               </mesh>
               {show && <mesh geometry={ringGrabGeo} renderOrder={30} {...handlers("turn", i, rKey)}>{grabMaterial}</mesh>}
             </group>
@@ -244,7 +248,7 @@ export function ToothCompass({ frame, show = true, onMove, onDragStart }) {
               return (
                 <group key={sign} position={pos} quaternion={q}>
                   <mesh geometry={coneGeo} renderOrder={31} raycast={noRaycast}>
-                    {material(aKey)}
+                    {material(aKey,i)}
                   </mesh>
                   {show && <mesh geometry={coneGrabGeo} renderOrder={31} {...handlers("move", i, aKey)}>{grabMaterial}</mesh>}
                 </group>
