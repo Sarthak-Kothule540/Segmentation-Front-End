@@ -324,7 +324,7 @@ function DragValue({ drag, center, reading, axes }) {
   const index = drag.kind === "move" ? ARROW_VALUE[drag.i] : RING_VALUE[drag.i];
   const value = reading.values[index];
   const text =
-    drag.kind === "move" ? `${value.toFixed(2)} mm ${reading.letters[index]}` : `${value.toFixed(1)}° ${reading.letters[index]}`;
+    drag.kind === "move" ? `${value.toFixed(2)} mm ${reading.letters[index]}` : `${value.toFixed(2)}° ${reading.letters[index]}`;
   const dist = drag.kind === "move" ? ARROW_DIST_MM + ARROW_LENGTH_MM + VALUE_GAP_MM : RING_RADIUS_MM + VALUE_GAP_MM;
   const moved = drag.start.distanceTo(center) > 0.01;
 
