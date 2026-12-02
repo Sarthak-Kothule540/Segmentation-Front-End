@@ -134,7 +134,7 @@ const styles = {
 
   // the overjet classes at the bottom
   reference: {
-    margin: "0 14px 14px",
+    margin: "0 14px 60px",
     padding: "12px 14px",
     background: "#f6f7f9",
     borderRadius: 6,
