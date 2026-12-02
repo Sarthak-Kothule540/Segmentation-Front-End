@@ -1185,6 +1185,34 @@ function CrowdingOverlay({ overlay, show }) {
   );
 }
 
+// ---------------- Spee Curve: pink curve front tooth -> canine -> last molar, and a mark at the deepest tooth (speeCurve.js) ----------------
+const SPEE_LINE_COLOR = "#e0559b"; // pink curve and its three dots
+const SPEE_MARK_COLOR = "#3b3fb8"; // dark blue up/down mark at the deepest tooth
+
+// overlay: { line, dots, mark, tip } from computeSpeeCurve (speeCurve.js), one side of one jaw
+// drawn on top of the teeth (depthTest off), so the line is never hidden
+function SpeeOverlay({ overlay, show }) {
+  if (!show || !overlay) return null;
+  const onTop = { depthTest: false, depthWrite: false, transparent: true };
+  return (
+    <group>
+      <Line points={overlay.line} color={SPEE_LINE_COLOR} lineWidth={2.5} renderOrder={10} {...onTop} />
+      <Line points={overlay.mark} color={SPEE_MARK_COLOR} lineWidth={2} renderOrder={10} {...onTop} />
+      {overlay.dots.map((d, i) => (
+        <mesh key={i} position={d} renderOrder={11} raycast={noRaycast}>
+          <sphereGeometry args={[0.4, 16, 12]} />
+          <meshBasicMaterial color={SPEE_LINE_COLOR} {...onTop} />
+        </mesh>
+      ))}
+      <mesh position={overlay.tip} renderOrder={11} raycast={noRaycast}>
+        <sphereGeometry args={[0.25, 12, 10]} />
+        <meshBasicMaterial color={SPEE_MARK_COLOR} {...onTop} />
+      </mesh>
+    </group>
+  );
+}
+
+
 
 
 
@@ -1215,6 +1243,7 @@ export default function Viewer({
   rootParts = { upper: null, lower: null }, // Root view: { upper: [{ name, geo }], lower: [...] }
   boltonLines = null, // Bolton: { upper: { points, ticks, labels }, lower: ... } from computeBolton (bolton.js)
     crowdingLines = null, // Crowding: { upper: overlay, lower: overlay } of the chosen range (crowding.js)
+      speeLines = null, // Spee Curve: { upper: [left, right], lower: [left, right] } overlays (speeCurve.js)
   measurePicking = false, // Measurement: a tool is on, so a click on the model adds a point
   onMeasurePick, // called with { point, name, jaw, gum } for every clicked point
   measureRecords = null, // Measurement: the finished measurements of this view (measurement.js)
@@ -1283,6 +1312,7 @@ export default function Viewer({
          {/* <BoltonLine line={boltonLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} below /> */}
          <BoltonLine line={boltonLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} below shiftZ={BOLTON_UPPER_SHIFT_Z} />
                   <CrowdingOverlay overlay={crowdingLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />
+                           {speeLines?.upper.map((o, i) => <SpeeOverlay key={i} overlay={o} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />)}
 
         </group>
         <group visible={showLower} userData={{ jaw: "lower" }}>
@@ -1318,6 +1348,7 @@ export default function Viewer({
         {/* <BoltonLine line={boltonLines?.lower} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} /> */}
         <BoltonLine line={boltonLines?.lower} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} shiftZ={BOLTON_LOWER_SHIFT_Z} />
          <CrowdingOverlay overlay={crowdingLines?.lower} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />
+                 {speeLines?.lower.map((o, i) => <SpeeOverlay key={i} overlay={o} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />)}
 
         </group>
       </group>

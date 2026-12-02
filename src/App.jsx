@@ -24,6 +24,8 @@ import { computeObOj } from "./obOj.js";
 import ObOjPanel from "./ObOjPanel.jsx";
 import { computeCrowding } from "./crowding.js";
 import CrowdingPanel from "./CrowdingPanel.jsx";
+import { computeSpeeCurve } from "./speeCurve.js";
+import SpeeCurvePanel from "./SpeeCurvePanel.jsx";
 
 
 // import { loadLatCurves, loadStlParts, saveLatCurve } from "./latUtils.js";
@@ -221,6 +223,7 @@ const [showSlice, setShowSlice] = useState(false); // Occlusion Sliding on/off
 const [showObOj, setShowObOj] = useState(false); // OB/OJ Analysis table (Overbite / Overjet) on/off
 const [showCrowding, setShowCrowding] = useState(false); // Crowding Analysis table + arch curve on the model on/off
 const [crowdingRange, setCrowdingRange] = useState("3-3"); // Crowding: "3-3", "5-5" or "6-6"
+const [showSpee, setShowSpee] = useState(false); // Spee Curve Analysis table + pink lines on the model on/off
 const [sliceValue, setSliceValue] = useState(0); // Occlusion Sliding: slider 0..100 (left back teeth -> front -> right back teeth)
 const [measureMode, setMeasureMode] = useState(null); // Measurement tool in use: null, "distance" or "angle"
 const [measurePending, setMeasurePending] = useState([]); // points clicked so far for the measurement being made
@@ -1442,6 +1445,7 @@ const handleToggleMovement = () => {
   setShowMeasure(false);
   setShowObOj(false);
     setShowCrowding(false);
+      setShowSpee(false);
   setShowMovement(true);
 };
 
@@ -1553,6 +1557,7 @@ const handleToggleBolton = () => {
   setShowMeasure(false);
    setShowObOj(false);
      setShowCrowding(false);
+       setShowSpee(false);
   setShowUpper(false); // Bolton opened: upper jaw hidden by default
   setShowBolton(true);
 };
@@ -1611,6 +1616,7 @@ const handleToggleMeasure = () => {
   setShowBolton(false);
   setShowObOj(false);
     setShowCrowding(false);
+      setShowSpee(false);
   setShowMeasure(true);
 };
 
@@ -1667,6 +1673,7 @@ const handleToggleSlice = () => {
   setMeasureMode(null);
   setShowObOj(false);
     setShowCrowding(false);
+      setShowSpee(false);
   setShowOcclusion(false);
   setShowRoot(false);
   setSelectedTooth(null);
@@ -1720,6 +1727,7 @@ const handleToggleObOj = () => {
   setMeasureMode(null);
   setShowSlice(false);
     setShowCrowding(false);
+      setShowSpee(false);
   setShowUpper(true); // both jaws: overbite / overjet is about how the upper and lower front teeth meet
   setShowLower(true);
   setShowObOj(true);
@@ -1765,12 +1773,64 @@ const handleToggleCrowding = () => {
   setShowMeasure(false);
   setMeasureMode(null);
   setShowSlice(false);
-  setShowObOj(false);
+  // setShowObOj(false);
+  // setShowUpper(false); // like the reference: starts with the lower jaw only (the upper jaw button brings it back)
+  // setShowLower(true);
+  // setShowCrowding(true);
+    setShowObOj(false);
+  setShowSpee(false);
   setShowUpper(false); // like the reference: starts with the lower jaw only (the upper jaw button brings it back)
   setShowLower(true);
   setShowCrowding(true);
 };
 
+// ---------------- Spee Curve Analysis: how deep the lower back teeth dip below a straight line (speeCurve.js) ----------------
+// works on the teeth on screen: Initial Position, or Final Position with the Compass moves (live while dragging)
+const speeActive = showSpee && hasSetup && (view === "segment" || view === "automaticSetup");
+
+const spee = useMemo(() => {
+  if (!speeActive) return null;
+  try {
+    return view === "segment"
+      ? computeSpeeCurve({ upper: teethOnly(segParts.upper), lower: teethOnly(segParts.lower) })
+      : computeSpeeCurve({ upper: teethOnly(setupParts.upper), lower: teethOnly(setupParts.lower) }, toothEdits);
+  } catch (err) {
+    console.error("Spee Curve failed:", err);
+    return null;
+  }
+}, [speeActive, view, segParts, setupParts, toothEdits]);
+
+// what is drawn on the model: per jaw, the left and right line with the deepest-tooth mark
+const speeLines = spee
+  ? {
+      upper: [spee.upper.left.overlay, spee.upper.right.overlay],
+      lower: [spee.lower.left.overlay, spee.lower.right.overlay],
+    }
+  : null;
+
+const handleToggleSpee = () => {
+  if (busy) return;
+  if (speeActive) {
+    setShowSpee(false);
+    return;
+  }
+  if (!hasSetup) {
+    alert("Spee Curve Analysis needs the teeth. Please do Automatic Setup first.");
+    return;
+  }
+  if (view !== "segment" && view !== "automaticSetup") setView("automaticSetup");
+  // the tables sit on the left, so only one is open; Occlusion Sliding hides the model, so it is closed too
+  setShowMovement(false);
+  setShowBolton(false);
+  setShowMeasure(false);
+  setMeasureMode(null);
+  setShowSlice(false);
+  setShowObOj(false);
+  setShowCrowding(false);
+  setShowUpper(false); // like the reference: the lower jaw only (the upper jaw button brings it back)
+    setShowLower(true);
+  setShowSpee(true);
+};
 
 const viewLabels = view === "segment" ? toothLabels : NO_LABELS;
 const viewTrimlines = view === "generateTrimline" ? trimlines : NO_RESULT;
@@ -1834,6 +1894,8 @@ onToggleSuperimpose={handleToggleSuperimpose}
       onToggleObOj={handleToggleObOj}
             showCrowding={crowdingActive}
       onToggleCrowding={handleToggleCrowding}
+            showSpee={speeActive}
+      onToggleSpee={handleToggleSpee}
       onStaging={handleStaging}
         setupReady={doneSteps.automaticSetup}
         view={view}
@@ -1878,6 +1940,7 @@ onToggleSuperimpose={handleToggleSuperimpose}
           rootParts={roots}
           boltonLines={bolton ? bolton.lines : null}
           crowdingLines={crowdingLines}
+            speeLines={speeLines}
           measurePicking={measureActive && !!measureMode}
           onMeasurePick={handleMeasurePick}
           measureRecords={measureActive ? measureRecords : null}
@@ -1939,6 +2002,16 @@ onToggleSuperimpose={handleToggleSuperimpose}
             range={crowdingRange}
             onRangeChange={setCrowdingRange}
             onClose={() => setShowCrowding(false)}
+            top={-thirdBarHeight}
+          />
+        )}
+
+
+               {/* Spee Curve Analysis on the left: depth of the lower curve, Left Side and Right Side (follows the Compass) */}
+        {speeActive && (
+          <SpeeCurvePanel
+            spee={spee}
+            onClose={() => setShowSpee(false)}
             top={-thirdBarHeight}
           />
         )}

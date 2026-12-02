@@ -15526,6 +15526,8 @@ export default function TopBar({
   onToggleObOj,
   showCrowding,
   onToggleCrowding,
+    showSpee,
+  onToggleSpee,
   onStaging,
 
 }) {
@@ -15952,6 +15954,21 @@ const confirmFileDialog = () => {
   onMouseLeave={toolHoverOff}
 >
   Crowding
+</button>
+
+
+
+<button
+  data-bg={showSpee ? DONE_COLOR : "transparent"}
+  style={{
+    ...styles.toolButton,
+    background: showSpee ? DONE_COLOR : "transparent",
+  }}
+  onClick={onToggleSpee}
+  onMouseEnter={toolHoverOn}
+  onMouseLeave={toolHoverOff}
+>
+  Spee Curve
 </button>
 
 
