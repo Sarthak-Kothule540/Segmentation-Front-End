@@ -20,6 +20,8 @@ import BoltonPanel from "./BoltonPanel.jsx";
 import { MEASURE_POINTS, makeRecord } from "./measurement.js";
 import MeasurementPanel from "./MeasurementPanel.jsx";
 import { buildSliceData, sliceCut, SliceControls, SlicePanel } from "./OcclusionSlice.jsx";
+import { computeObOj } from "./obOj.js";
+import ObOjPanel from "./ObOjPanel.jsx";
 
 
 // import { loadLatCurves, loadStlParts, saveLatCurve } from "./latUtils.js";
@@ -214,6 +216,7 @@ const [showRoot, setShowRoot] = useState(false); // Root view on/off (gum hidden
 const [showBolton, setShowBolton] = useState(false); // Bolton table + width line on the arch on/off
 const [showMeasure, setShowMeasure] = useState(false); // Measurement panel on/off
 const [showSlice, setShowSlice] = useState(false); // Occlusion Sliding on/off
+const [showObOj, setShowObOj] = useState(false); // OB/OJ Analysis table (Overbite / Overjet) on/off
 const [sliceValue, setSliceValue] = useState(0); // Occlusion Sliding: slider 0..100 (left back teeth -> front -> right back teeth)
 const [measureMode, setMeasureMode] = useState(null); // Measurement tool in use: null, "distance" or "angle"
 const [measurePending, setMeasurePending] = useState([]); // points clicked so far for the measurement being made
@@ -1433,6 +1436,7 @@ const handleToggleMovement = () => {
   }
   setShowBolton(false); // both tables sit on the left, so only one is open
   setShowMeasure(false);
+  setShowObOj(false);
   setShowMovement(true);
 };
 
@@ -1542,6 +1546,7 @@ const handleToggleBolton = () => {
   if (view !== "segment" && view !== "automaticSetup") setView("automaticSetup");
   setShowMovement(false); // both tables sit on the left, so only one is open
   setShowMeasure(false);
+   setShowObOj(false);
   setShowUpper(false); // Bolton opened: upper jaw hidden by default
   setShowBolton(true);
 };
@@ -1598,6 +1603,7 @@ const handleToggleMeasure = () => {
   if (view !== "segment" && view !== "automaticSetup") setView("automaticSetup");
   setShowMovement(false); // the tables sit on the left, so only one is open
   setShowBolton(false);
+  setShowObOj(false);
   setShowMeasure(true);
 };
 
@@ -1652,6 +1658,7 @@ const handleToggleSlice = () => {
   setShowBolton(false);
   setShowMeasure(false);
   setMeasureMode(null);
+  setShowObOj(false);
   setShowOcclusion(false);
   setShowRoot(false);
   setSelectedTooth(null);
@@ -1661,6 +1668,53 @@ const handleToggleSlice = () => {
   setShowSlice(true);
 };
 
+// ---------------- OB/OJ Analysis: Overbite and Overjet of the upper front teeth (obOj.js) ----------------
+// works on Initial Position and Final Position; the table always shows both rows
+const obOjActive = showObOj && hasSetup && (view === "segment" || view === "automaticSetup");
+
+// Initial position row: the Segment teeth (measured once per Segment result)
+const obOjInitial = useMemo(() => {
+  if (!obOjActive) return null;
+  try {
+    return computeObOj({ upper: teethOnly(segParts.upper), lower: teethOnly(segParts.lower) });
+  } catch (err) {
+    console.error("OB/OJ (Initial) failed:", err);
+    return null;
+  }
+}, [obOjActive, segParts]);
+
+// Final position row: the Automatic Setup teeth with the Compass moves, so it changes live while a tooth is dragged
+const obOjFinal = useMemo(() => {
+  if (!obOjActive) return null;
+  try {
+    return computeObOj({ upper: teethOnly(setupParts.upper), lower: teethOnly(setupParts.lower) }, toothEdits);
+  } catch (err) {
+    console.error("OB/OJ (Final) failed:", err);
+    return null;
+  }
+}, [obOjActive, setupParts, toothEdits]);
+
+const handleToggleObOj = () => {
+  if (busy) return;
+  if (obOjActive) {
+    setShowObOj(false);
+    return;
+  }
+  if (!hasSetup) {
+    alert("OB/OJ Analysis needs the teeth. Please do Automatic Setup first.");
+    return;
+  }
+  if (view !== "segment" && view !== "automaticSetup") setView("automaticSetup");
+  // the tables sit on the left, so only one is open; Occlusion Sliding hides the model, so it is closed too
+  setShowMovement(false);
+  setShowBolton(false);
+  setShowMeasure(false);
+  setMeasureMode(null);
+  setShowSlice(false);
+  setShowUpper(true); // both jaws: overbite / overjet is about how the upper and lower front teeth meet
+  setShowLower(true);
+  setShowObOj(true);
+};
 
 
 const viewLabels = view === "segment" ? toothLabels : NO_LABELS;
@@ -1721,6 +1775,8 @@ onToggleSuperimpose={handleToggleSuperimpose}
       onToggleMeasure={handleToggleMeasure}
         showSlice={sliceActive}
       onToggleSlice={handleToggleSlice}
+        showObOj={obOjActive}
+      onToggleObOj={handleToggleObOj}
       onStaging={handleStaging}
         setupReady={doneSteps.automaticSetup}
         view={view}
@@ -1807,6 +1863,17 @@ onToggleSuperimpose={handleToggleSuperimpose}
             top={-thirdBarHeight}
           />
         )}
+
+                {/* OB/OJ Analysis on the left: Overbite and Overjet of 12, 11, 21, 22 (Final position row follows the Compass) */}
+        {obOjActive && (
+          <ObOjPanel
+            initial={obOjInitial}
+            final={obOjFinal}
+            onClose={() => setShowObOj(false)}
+            top={-thirdBarHeight}
+          />
+        )}
+
 
         {/* Staging: the same table, values at the shown stage, with the "Amount of tooth movement" list */}
         {stageMovement && (

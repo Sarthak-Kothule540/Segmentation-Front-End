@@ -15522,6 +15522,8 @@ export default function TopBar({
   onToggleMeasure,
   showSlice,
   onToggleSlice,
+   showObOj,
+  onToggleObOj,
   onStaging,
 
 }) {
@@ -15921,6 +15923,19 @@ const confirmFileDialog = () => {
   onMouseLeave={toolHoverOff}
 >
   Occlusion Sliding
+</button>
+
+<button
+  data-bg={showObOj ? DONE_COLOR : "transparent"}
+  style={{
+    ...styles.toolButton,
+    background: showObOj ? DONE_COLOR : "transparent",
+  }}
+  onClick={onToggleObOj}
+  onMouseEnter={toolHoverOn}
+  onMouseLeave={toolHoverOff}
+>
+  Overbite/Overjet
 </button>
 
 
