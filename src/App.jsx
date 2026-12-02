@@ -22,6 +22,8 @@ import MeasurementPanel from "./MeasurementPanel.jsx";
 import { buildSliceData, sliceCut, SliceControls, SlicePanel } from "./OcclusionSlice.jsx";
 import { computeObOj } from "./obOj.js";
 import ObOjPanel from "./ObOjPanel.jsx";
+import { computeCrowding } from "./crowding.js";
+import CrowdingPanel from "./CrowdingPanel.jsx";
 
 
 // import { loadLatCurves, loadStlParts, saveLatCurve } from "./latUtils.js";
@@ -217,6 +219,8 @@ const [showBolton, setShowBolton] = useState(false); // Bolton table + width lin
 const [showMeasure, setShowMeasure] = useState(false); // Measurement panel on/off
 const [showSlice, setShowSlice] = useState(false); // Occlusion Sliding on/off
 const [showObOj, setShowObOj] = useState(false); // OB/OJ Analysis table (Overbite / Overjet) on/off
+const [showCrowding, setShowCrowding] = useState(false); // Crowding Analysis table + arch curve on the model on/off
+const [crowdingRange, setCrowdingRange] = useState("3-3"); // Crowding: "3-3", "5-5" or "6-6"
 const [sliceValue, setSliceValue] = useState(0); // Occlusion Sliding: slider 0..100 (left back teeth -> front -> right back teeth)
 const [measureMode, setMeasureMode] = useState(null); // Measurement tool in use: null, "distance" or "angle"
 const [measurePending, setMeasurePending] = useState([]); // points clicked so far for the measurement being made
@@ -1437,6 +1441,7 @@ const handleToggleMovement = () => {
   setShowBolton(false); // both tables sit on the left, so only one is open
   setShowMeasure(false);
   setShowObOj(false);
+    setShowCrowding(false);
   setShowMovement(true);
 };
 
@@ -1547,6 +1552,7 @@ const handleToggleBolton = () => {
   setShowMovement(false); // both tables sit on the left, so only one is open
   setShowMeasure(false);
    setShowObOj(false);
+     setShowCrowding(false);
   setShowUpper(false); // Bolton opened: upper jaw hidden by default
   setShowBolton(true);
 };
@@ -1604,6 +1610,7 @@ const handleToggleMeasure = () => {
   setShowMovement(false); // the tables sit on the left, so only one is open
   setShowBolton(false);
   setShowObOj(false);
+    setShowCrowding(false);
   setShowMeasure(true);
 };
 
@@ -1659,6 +1666,7 @@ const handleToggleSlice = () => {
   setShowMeasure(false);
   setMeasureMode(null);
   setShowObOj(false);
+    setShowCrowding(false);
   setShowOcclusion(false);
   setShowRoot(false);
   setSelectedTooth(null);
@@ -1711,9 +1719,56 @@ const handleToggleObOj = () => {
   setShowMeasure(false);
   setMeasureMode(null);
   setShowSlice(false);
+    setShowCrowding(false);
   setShowUpper(true); // both jaws: overbite / overjet is about how the upper and lower front teeth meet
   setShowLower(true);
   setShowObOj(true);
+};
+
+
+
+// ---------------- Crowding Analysis: is there enough room along the arch for the teeth? (crowding.js) ----------------
+// works on the teeth on screen: Initial Position, or Final Position with the Compass moves (live while dragging)
+const crowdingActive = showCrowding && hasSetup && (view === "segment" || view === "automaticSetup");
+
+const crowding = useMemo(() => {
+  if (!crowdingActive) return null;
+  try {
+    return view === "segment"
+      ? computeCrowding({ upper: teethOnly(segParts.upper), lower: teethOnly(segParts.lower) })
+      : computeCrowding({ upper: teethOnly(setupParts.upper), lower: teethOnly(setupParts.lower) }, toothEdits);
+  } catch (err) {
+    console.error("Crowding failed:", err);
+    return null;
+  }
+}, [crowdingActive, view, segParts, setupParts, toothEdits]);
+
+// what is drawn on the model: the arch curve and widths of the chosen range (3-3 / 5-5 / 6-6)
+const crowdingLines = crowding
+  ? { upper: crowding.upper[crowdingRange].overlay, lower: crowding.lower[crowdingRange].overlay }
+  : null;
+
+const handleToggleCrowding = () => {
+  if (busy) return;
+  if (crowdingActive) {
+    setShowCrowding(false);
+    return;
+  }
+  if (!hasSetup) {
+    alert("Crowding Analysis needs the teeth. Please do Automatic Setup first.");
+    return;
+  }
+  if (view !== "segment" && view !== "automaticSetup") setView("automaticSetup");
+  // the tables sit on the left, so only one is open; Occlusion Sliding hides the model, so it is closed too
+  setShowMovement(false);
+  setShowBolton(false);
+  setShowMeasure(false);
+  setMeasureMode(null);
+  setShowSlice(false);
+  setShowObOj(false);
+  setShowUpper(false); // like the reference: starts with the lower jaw only (the upper jaw button brings it back)
+  setShowLower(true);
+  setShowCrowding(true);
 };
 
 
@@ -1777,6 +1832,8 @@ onToggleSuperimpose={handleToggleSuperimpose}
       onToggleSlice={handleToggleSlice}
         showObOj={obOjActive}
       onToggleObOj={handleToggleObOj}
+            showCrowding={crowdingActive}
+      onToggleCrowding={handleToggleCrowding}
       onStaging={handleStaging}
         setupReady={doneSteps.automaticSetup}
         view={view}
@@ -1820,6 +1877,7 @@ onToggleSuperimpose={handleToggleSuperimpose}
           occlusion={occlusion}
           rootParts={roots}
           boltonLines={bolton ? bolton.lines : null}
+          crowdingLines={crowdingLines}
           measurePicking={measureActive && !!measureMode}
           onMeasurePick={handleMeasurePick}
           measureRecords={measureActive ? measureRecords : null}
@@ -1873,6 +1931,18 @@ onToggleSuperimpose={handleToggleSuperimpose}
             top={-thirdBarHeight}
           />
         )}
+
+                {/* Crowding Analysis on the left: arch length needed vs arch length there is (follows the Compass) */}
+        {crowdingActive && (
+          <CrowdingPanel
+            crowding={crowding}
+            range={crowdingRange}
+            onRangeChange={setCrowdingRange}
+            onClose={() => setShowCrowding(false)}
+            top={-thirdBarHeight}
+          />
+        )}
+
 
 
         {/* Staging: the same table, values at the shown stage, with the "Amount of tooth movement" list */}

@@ -15524,6 +15524,8 @@ export default function TopBar({
   onToggleSlice,
    showObOj,
   onToggleObOj,
+  showCrowding,
+  onToggleCrowding,
   onStaging,
 
 }) {
@@ -15936,6 +15938,20 @@ const confirmFileDialog = () => {
   onMouseLeave={toolHoverOff}
 >
   Overbite/Overjet
+</button>
+
+
+<button
+  data-bg={showCrowding ? DONE_COLOR : "transparent"}
+  style={{
+    ...styles.toolButton,
+    background: showCrowding ? DONE_COLOR : "transparent",
+  }}
+  onClick={onToggleCrowding}
+  onMouseEnter={toolHoverOn}
+  onMouseLeave={toolHoverOff}
+>
+  Crowding
 </button>
 
 

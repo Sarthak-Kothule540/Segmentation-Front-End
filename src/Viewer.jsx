@@ -1096,6 +1096,98 @@ function BoltonLine({ line, show, below = false, shiftZ = 0 }) {
   );
 }
 
+// ---------------- Crowding: the arch curve with its length, and the width of every tooth (crowding.js) ----------------
+const CROWDING_COLOR = "#6a55c9"; // purple curve and the purple total label
+const CROWDING_DOT_COLOR = "#d6457f"; // pink dots on the curve
+const CROWDING_TICK_COLOR = "#777777"; // grey marks at the contact points
+const CROWDING_LABEL_HEIGHT_MM = 1.8; // label size in the 3D view (mm): grows and shrinks with zoom, like the teeth
+
+// filled = purple box with white text (the total), otherwise white box with a purple frame (a tooth width)
+function makeCrowdingLabelTexture(text, filled) {
+  const px = 4;
+  const fontSize = 13 * px;
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  const font = `${fontSize}px Roboto, Arial, sans-serif`;
+  ctx.font = font;
+  const padX = 6 * px, padY = 2 * px, border = 1 * px;
+  const w = Math.ceil(ctx.measureText(text).width + 2 * padX + 2 * border);
+  const h = Math.ceil(fontSize * 1.25 + 2 * padY + 2 * border);
+  canvas.width = w;
+  canvas.height = h;
+  const r = 3 * px;
+  ctx.beginPath();
+  ctx.moveTo(r, border / 2);
+  ctx.arcTo(w - border / 2, border / 2, w - border / 2, h - border / 2, r);
+  ctx.arcTo(w - border / 2, h - border / 2, border / 2, h - border / 2, r);
+  ctx.arcTo(border / 2, h - border / 2, border / 2, border / 2, r);
+  ctx.arcTo(border / 2, border / 2, w - border / 2, border / 2, r);
+  ctx.closePath();
+  ctx.fillStyle = filled ? CROWDING_COLOR : "#fff";
+  ctx.fill();
+  ctx.lineWidth = border;
+  ctx.strokeStyle = CROWDING_COLOR;
+  ctx.stroke();
+  ctx.font = font;
+  ctx.fillStyle = filled ? "#fff" : "#222";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, w / 2, h / 2 + px);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return { texture, aspect: w / h };
+}
+
+// drawn on top of the teeth (like the reference), so the curve and numbers are never hidden
+function CrowdingLabel({ position, text, filled = false }) {
+  const label = useMemo(() => makeCrowdingLabelTexture(text, filled), [text, filled]);
+  useEffect(() => () => label.texture.dispose(), [label]);
+  return (
+    <sprite
+      position={position}
+      scale={[CROWDING_LABEL_HEIGHT_MM * label.aspect, CROWDING_LABEL_HEIGHT_MM, 1]}
+      renderOrder={12}
+      raycast={noRaycast}
+    >
+      <spriteMaterial map={label.texture} transparent depthTest={false} depthWrite={false} toneMapped={false} />
+    </sprite>
+  );
+}
+
+function CrowdingDot({ position }) {
+  return (
+    <mesh position={position} renderOrder={11} raycast={noRaycast}>
+      <sphereGeometry args={[0.45, 16, 12]} />
+      <meshBasicMaterial color={CROWDING_DOT_COLOR} depthTest={false} depthWrite={false} transparent />
+    </mesh>
+  );
+}
+
+// overlay: { curve, dots, total, ticks, labels } from computeCrowding (crowding.js), for the chosen range
+function CrowdingOverlay({ overlay, show }) {
+  if (!show || !overlay || overlay.curve.length < 2) return null;
+  const onTop = { depthTest: false, depthWrite: false, transparent: true };
+  return (
+    <group>
+      <Line points={overlay.curve} color={CROWDING_COLOR} lineWidth={3} renderOrder={10} {...onTop} />
+      {overlay.ticks.map((t, i) => (
+        <Line key={i} points={t} color={CROWDING_TICK_COLOR} lineWidth={1.5} renderOrder={10} {...onTop} />
+      ))}
+      {overlay.dots.map((d, i) => (
+        <CrowdingDot key={i} position={d} />
+      ))}
+      {overlay.labels.map((l) => (
+        <CrowdingLabel key={l.id} position={l.position} text={l.width.toFixed(1)} />
+      ))}
+      <CrowdingLabel position={overlay.total.position} text={overlay.total.value.toFixed(1)} filled />
+    </group>
+  );
+}
+
+
+
+
 export default function Viewer({
   upperGeo,
   lowerGeo,
@@ -1122,6 +1214,7 @@ export default function Viewer({
   occlusion, // null, or the result of computeOcclusion (occlusion.js)
   rootParts = { upper: null, lower: null }, // Root view: { upper: [{ name, geo }], lower: [...] }
   boltonLines = null, // Bolton: { upper: { points, ticks, labels }, lower: ... } from computeBolton (bolton.js)
+    crowdingLines = null, // Crowding: { upper: overlay, lower: overlay } of the chosen range (crowding.js)
   measurePicking = false, // Measurement: a tool is on, so a click on the model adds a point
   onMeasurePick, // called with { point, name, jaw, gum } for every clicked point
   measureRecords = null, // Measurement: the finished measurements of this view (measurement.js)
@@ -1189,6 +1282,7 @@ export default function Viewer({
          <RootMeshes parts={rootParts.upper} show={segVisible.upperTeeth} />
          {/* <BoltonLine line={boltonLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} below /> */}
          <BoltonLine line={boltonLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} below shiftZ={BOLTON_UPPER_SHIFT_Z} />
+                  <CrowdingOverlay overlay={crowdingLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />
 
         </group>
         <group visible={showLower} userData={{ jaw: "lower" }}>
@@ -1223,6 +1317,7 @@ export default function Viewer({
         <RootMeshes parts={rootParts.lower} show={segVisible.lowerTeeth} />
         {/* <BoltonLine line={boltonLines?.lower} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} /> */}
         <BoltonLine line={boltonLines?.lower} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} shiftZ={BOLTON_LOWER_SHIFT_Z} />
+         <CrowdingOverlay overlay={crowdingLines?.lower} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />
 
         </group>
       </group>
