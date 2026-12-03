@@ -19,7 +19,8 @@
 // at right angles to the average "right tooth -> left tooth" direction. So it is the best mirror line for this arch.
 //
 // Each tooth is represented by one point: the centre of its crown seen from straight above (the middle of its outline),
-// sitting on the crown surface. The Vertical numbers use the height of its highest tip (cusp tip / biting edge).
+// at the middle height of the crown (so it shows at the tooth's centre from every angle; the line is drawn see-through).
+// The Vertical numbers use the height of its highest tip (cusp tip / biting edge).
 // Side names are the patient's: Left = 2x (upper) and 3x (lower) teeth, Right = 1x (upper) and 4x (lower).
 // The Compass moves on Final Position are used (edits), so the numbers change live while a tooth is dragged.
 
@@ -100,6 +101,36 @@ function mainPiece(geo) {
   return out;
 }
 
+// middle of the open edge of a crown (where it was cut from the gum), in the crown's own coordinates, or null when
+// the crown is closed. The biting side is the side away from this edge, whichever way the scan is turned.
+const rimCache = new WeakMap();
+function rimCentre(geo) {
+  if (rimCache.has(geo)) return rimCache.get(geo);
+  const tris = mainPiece(geo);
+  const key = (i) => `${Math.round(tris[i] * 1e4)},${Math.round(tris[i + 1] * 1e4)},${Math.round(tris[i + 2] * 1e4)}`;
+  const edges = new Map();
+  for (let t = 0; t < tris.length; t += 9) {
+    const k = [key(t), key(t + 3), key(t + 6)];
+    for (let j = 0; j < 3; j++) {
+      const a = k[j], b = k[(j + 1) % 3];
+      const e = a < b ? a + "|" + b : b + "|" + a;
+      const c = edges.get(e);
+      if (c) c.n++;
+      else edges.set(e, { n: 1, i: t + 3 * j });
+    }
+  }
+  const c = new THREE.Vector3();
+  let n = 0;
+  for (const e of edges.values()) {
+    if (e.n !== 1) continue;
+    c.x += tris[e.i]; c.y += tris[e.i + 1]; c.z += tris[e.i + 2];
+    n++;
+  }
+  const out = n >= 6 ? c.divideScalar(n) : null;
+  rimCache.set(geo, out);
+  return out;
+}
+
 // the points of a tooth where it is now (the Compass move applied, if any)
 function placed(pos, m) {
   if (!m) return pos;
@@ -154,7 +185,8 @@ function centreFromAbove(tris, up) {
     g.a += face * (A[t] + A[t + 1] + A[t + 2]) / 3;
     g.b += face * (B[t] + B[t + 1] + B[t + 2]) / 3;
   }
-  const g = sum[0].s >= sum[1].s ? sum[0] : sum[1];
+  const upSign = sum[0].s >= sum[1].s ? 1 : -1;
+  const g = upSign > 0 ? sum[0] : sum[1];
   if (!g.s) return null;
   const a0 = g.a / g.s, b0 = g.b / g.s;
   // 2. the highest crown surface right at that spot (a straight-down look from above)
@@ -170,8 +202,18 @@ function centreFromAbove(tris, up) {
     const ht = w1 * H[t] + w2 * H[t + 1] + w3 * H[t + 2];
     if (ht > h) h = ht;
   }
+  // 3. the middle height of the crown (area-weighted average height of its whole surface)
+  let ms = 0, mh = 0;
+  for (let t = 0; t < A.length; t += 3) {
+    const ux = A[t + 1] - A[t], uy = B[t + 1] - B[t], uz = H[t + 1] - H[t];
+    const vx = A[t + 2] - A[t], vy = B[t + 2] - B[t], vz = H[t + 2] - H[t];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    const full = Math.sqrt(cx * cx + cy * cy + cz * cz);
+    ms += full;
+    mh += full * (H[t] + H[t + 1] + H[t + 2]) / 3;
+  }
   const flatCentre = e1.clone().multiplyScalar(a0).addScaledVector(e2, b0);
-  return { flat: flatCentre, surface: Number.isFinite(h) ? h : null };
+  return { flat: flatCentre, surface: Number.isFinite(h) ? h : null, middle: ms ? mh / ms : null };
 }
 
 // one jaw: { pairs: [...], midline } (pairs with a missing tooth have null numbers and no overlay)
@@ -183,10 +225,16 @@ function analyseJaw(pairs, teeth, up) {
   const point = {};
   for (const t of Object.values(teeth)) {
     const top = topOf(t.pos, up);
+    // the middle of the tooth seen from straight above, at the middle height of the crown
     const c = centreFromAbove(t.pos, up);
-    const f = c ? c.flat : flat(t.center);
-    const h = c && c.surface != null ? c.surface : top;
-    point[t.id] = { flat: f, top, p: f.clone().addScaledVector(up, h) };
+    let p3;
+    // height: the middle of the crown, not its top surface. A point inside the middle of the tooth shows at the tooth's
+    // centre from every viewing angle; a point on the top surface looks pushed outward when the model is tilted.
+    // (The line is drawn see-through, so it is still visible.)
+    if (c && c.middle != null) p3 = c.flat.clone().addScaledVector(up, c.middle);
+    else if (c && c.surface != null) p3 = c.flat.clone().addScaledVector(up, c.surface);
+    else p3 = flat(t.center).addScaledVector(up, top);
+    point[t.id] = { flat: flat(p3), top, p: p3 };
   }
 
   const full = pairs.filter((pr) => point[pr.left] && point[pr.right]);
@@ -269,7 +317,7 @@ function analyseJaw(pairs, teeth, up) {
 export function computeSymmetry(parts, edits = {}) {
   const upperList = parts.upper || [];
   const lowerList = parts.lower || [];
-  // which way the crowns point (Z is up, so the lower crowns normally point +Z), as in speeCurve.js
+  // which way the crowns point (Z is up, so the lower crowns normally point +Z): first guess from where the two jaws are
   let lowerUp = new THREE.Vector3(0, 0, 1);
   if (upperList.length && lowerList.length) {
     const avg = (list) =>
@@ -278,6 +326,24 @@ export function computeSymmetry(parts, edits = {}) {
     if (Math.abs(dz.z) > 1) lowerUp = new THREE.Vector3(0, 0, Math.sign(dz.z));
   }
   const ups = { lower: lowerUp, upper: lowerUp.clone().negate() };
+  // then check it on the crowns themselves: the biting side is away from the open gum edge of each crown.
+  // (If "up" were the wrong way, the line ends would sit at the bottom of the crowns and slide when the model is turned.)
+  for (const jaw of ["lower", "upper"]) {
+    const list = jaw === "upper" ? upperList : lowerList;
+    let vote = 0;
+    for (const p of list) {
+      if (!p.geo || !p.geo.attributes || !p.geo.attributes.position) continue;
+      const rim = rimCentre(p.geo);
+      if (!rim) continue;
+      const m = edits[toothId(p.name)] || p.matrix || null;
+      const c = centerOf(mainPiece(p.geo));
+      const r = rim.clone();
+      if (m) { c.applyMatrix4(m); r.applyMatrix4(m); }
+      const d = c.sub(r).z;
+      if (Math.abs(d) > 0.3) vote += Math.sign(d);
+    }
+    if (vote !== 0) ups[jaw] = new THREE.Vector3(0, 0, Math.sign(vote));
+  }
 
   const result = {};
   for (const jaw of ["lower", "upper"]) {
@@ -286,7 +352,8 @@ export function computeSymmetry(parts, edits = {}) {
     for (const p of list) {
       const id = toothId(p.name);
       if (!id || teeth[id] || !p.geo || !p.geo.attributes || !p.geo.attributes.position) continue;
-      const pos = placed(mainPiece(p.geo), edits[id] || p.matrix || null);
+      const m = edits[id] || p.matrix || null;
+      const pos = placed(mainPiece(p.geo), m);
       teeth[id] = { id, pos, center: centerOf(pos) };
     }
     result[jaw] = analyseJaw(PAIRS[jaw], teeth, ups[jaw]);
