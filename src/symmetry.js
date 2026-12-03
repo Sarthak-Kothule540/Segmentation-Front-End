@@ -18,8 +18,8 @@
 // It is found from the teeth themselves: it goes through the average middle point of all the twin pairs, and runs
 // at right angles to the average "right tooth -> left tooth" direction. So it is the best mirror line for this arch.
 //
-// Each tooth is represented by one point: the centre of its crown seen from above (flat position), and the height of
-// its highest tip (cusp tip / biting edge).
+// Each tooth is represented by one point: the centre of its crown seen from straight above (the middle of its outline),
+// sitting on the crown surface. The Vertical numbers use the height of its highest tip (cusp tip / biting edge).
 // Side names are the patient's: Left = 2x (upper) and 3x (lower) teeth, Right = 1x (upper) and 4x (lower).
 // The Compass moves on Final Position are used (edits), so the numbers change live while a tooth is dragged.
 
@@ -40,7 +40,7 @@ export const PAIR_NAMES = {
   7: "2nd molars",
 };
 
-const LIFT_MM = 0.4; // lines are drawn this little bit above the tooth tips
+const LIFT_MM = 0.1; // lines are drawn this little bit above the crown surface (so they sit on the tooth)
 const TICK_MM = 0.6; // half length of the small marks at the line ends and at the midline
 const LABEL_BACK_MM = 1.1; // labels sit this far behind (toward the back teeth) their line, so they do not cover it
 
@@ -49,15 +49,17 @@ const toothId = (name) => {
   return m ? m[1] : null;
 };
 
-// vertex positions of the biggest connected piece of a crown (loose bits are ignored), kept per geometry
+// triangles (9 numbers each) of the biggest connected piece of a crown (loose bits are ignored), kept per geometry
 const pieceCache = new WeakMap();
 function mainPiece(geo) {
   if (pieceCache.has(geo)) return pieceCache.get(geo);
   const pos = geo.attributes.position.array;
   const n = pos.length / 3;
   const idx = geo.index ? geo.index.array : null;
-  let out = pos;
-  if (idx) {
+  let out;
+  if (!idx) {
+    out = pos; // already a list of triangles
+  } else {
     const parent = new Int32Array(n);
     for (let i = 0; i < n; i++) parent[i] = i;
     const find = (x) => {
@@ -81,14 +83,16 @@ function mainPiece(geo) {
       count.set(r, c);
       if (c > bestCount) { bestCount = c; best = r; }
     }
-    if (count.size > 1) {
-      out = new Float32Array(bestCount * 3);
-      let k = 0;
-      for (let i = 0; i < n; i++) {
-        if (find(i) !== best) continue;
-        out[k++] = pos[3 * i];
-        out[k++] = pos[3 * i + 1];
-        out[k++] = pos[3 * i + 2];
+    const keep = [];
+    for (let t = 0; t < idx.length; t += 3) if (find(idx[t]) === best) keep.push(t);
+    out = new Float32Array(keep.length * 9);
+    let k = 0;
+    for (const t of keep) {
+      for (let j = 0; j < 3; j++) {
+        const v = idx[t + j];
+        out[k++] = pos[3 * v];
+        out[k++] = pos[3 * v + 1];
+        out[k++] = pos[3 * v + 2];
       }
     }
   }
@@ -126,15 +130,63 @@ function topOf(pos, up) {
   return best;
 }
 
+// the centre of the crown as you see it from straight above (the middle of its outline), and the spot on the
+// crown surface right there (so the line end sits exactly on the tooth and stays on it when the model is turned)
+function centreFromAbove(tris, up) {
+  const e1 = Math.abs(up.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  e1.addScaledVector(up, -e1.dot(up)).normalize();
+  const e2 = new THREE.Vector3().crossVectors(up, e1);
+  const A = [], B = [], H = [];
+  for (let i = 0; i < tris.length; i += 3) {
+    const x = tris[i], y = tris[i + 1], z = tris[i + 2];
+    A.push(x * e1.x + y * e1.y + z * e1.z);
+    B.push(x * e2.x + y * e2.y + z * e2.z);
+    H.push(x * up.x + y * up.y + z * up.z);
+  }
+  // 1. middle of the outline: area-weighted centre of the triangles that face up, flattened (= the shadow seen from above)
+  // (the sign of a triangle's flat area says if it faces up or down; the biting side is by far the bigger one, so the
+  // side with more area is used, whichever way round the file stores its triangles)
+  const sum = [{ s: 0, a: 0, b: 0 }, { s: 0, a: 0, b: 0 }];
+  for (let t = 0; t < A.length; t += 3) {
+    const area = 0.5 * ((A[t + 1] - A[t]) * (B[t + 2] - B[t]) - (A[t + 2] - A[t]) * (B[t + 1] - B[t]));
+    const g = sum[area > 0 ? 0 : 1], face = Math.abs(area);
+    g.s += face;
+    g.a += face * (A[t] + A[t + 1] + A[t + 2]) / 3;
+    g.b += face * (B[t] + B[t + 1] + B[t + 2]) / 3;
+  }
+  const g = sum[0].s >= sum[1].s ? sum[0] : sum[1];
+  if (!g.s) return null;
+  const a0 = g.a / g.s, b0 = g.b / g.s;
+  // 2. the highest crown surface right at that spot (a straight-down look from above)
+  let h = -Infinity;
+  for (let t = 0; t < A.length; t += 3) {
+    const ax = A[t], ay = B[t], bx = A[t + 1], by = B[t + 1], cx = A[t + 2], cy = B[t + 2];
+    const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+    if (Math.abs(d) < 1e-12) continue;
+    const w1 = ((by - cy) * (a0 - cx) + (cx - bx) * (b0 - cy)) / d;
+    const w2 = ((cy - ay) * (a0 - cx) + (ax - cx) * (b0 - cy)) / d;
+    const w3 = 1 - w1 - w2;
+    if (w1 < -1e-6 || w2 < -1e-6 || w3 < -1e-6) continue;
+    const ht = w1 * H[t] + w2 * H[t + 1] + w3 * H[t + 2];
+    if (ht > h) h = ht;
+  }
+  const flatCentre = e1.clone().multiplyScalar(a0).addScaledVector(e2, b0);
+  return { flat: flatCentre, surface: Number.isFinite(h) ? h : null };
+}
+
 // one jaw: { pairs: [...], midline } (pairs with a missing tooth have null numbers and no overlay)
 function analyseJaw(pairs, teeth, up) {
   const flat = (v) => v.clone().addScaledVector(up, -v.dot(up));
 
-  // the point of each tooth: crown centre seen from above, at the height of its highest tip
+  // the point of each tooth: the centre of the crown seen from straight above, on the crown surface;
+  // top = height of its highest tip (used for the Vertical numbers)
   const point = {};
   for (const t of Object.values(teeth)) {
     const top = topOf(t.pos, up);
-    point[t.id] = { flat: flat(t.center), top, p: flat(t.center).addScaledVector(up, top) };
+    const c = centreFromAbove(t.pos, up);
+    const f = c ? c.flat : flat(t.center);
+    const h = c && c.surface != null ? c.surface : top;
+    point[t.id] = { flat: f, top, p: f.clone().addScaledVector(up, h) };
   }
 
   const full = pairs.filter((pr) => point[pr.left] && point[pr.right]);
