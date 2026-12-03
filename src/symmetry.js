@@ -280,18 +280,20 @@ function analyseJaw(pairs, teeth, up) {
     const centre = footL.clone().add(footR).multiplyScalar(0.5);
     // labels go behind the line (toward the back teeth); for the front incisors they go in front, where there is room
     const back = pr.n === 1 ? forward.clone() : forward.clone().negate();
+    // one straight line from tooth to tooth; the small mark shows where it crosses the midline
+    const dl = L.p.clone().sub(origin).dot(side), dr = R.p.clone().sub(origin).dot(side);
+    const k = dl - dr !== 0 ? dl / (dl - dr) : 0.5; // how far along the line (0 = left tooth, 1 = right tooth)
+    const cross = L.p.clone().lerp(R.p, k);
     const coronal = {
       lines: [
-        [lift(L.p), lift(footL)],
-        [lift(footR), lift(R.p)],
+        [lift(L.p), lift(R.p)],
         tick(L.p, forward),
         tick(R.p, forward),
-        // the midline mark joins the two halves (they can sit at different heights / front-back places)
-        [lift(footL.clone().addScaledVector(forward, TICK_MM)), lift(footL), lift(footR), lift(footR.clone().addScaledVector(forward, -TICK_MM))],
+        tick(cross, forward),
       ],
       labels: [
-        { position: lift(L.p.clone().add(footL).multiplyScalar(0.5).addScaledVector(back, LABEL_BACK_MM)), value: leftDist },
-        { position: lift(R.p.clone().add(footR).multiplyScalar(0.5).addScaledVector(back, LABEL_BACK_MM)), value: rightDist },
+        { position: lift(L.p.clone().lerp(cross, 0.5).addScaledVector(back, LABEL_BACK_MM)), value: leftDist },
+        { position: lift(R.p.clone().lerp(cross, 0.5).addScaledVector(back, LABEL_BACK_MM)), value: rightDist },
       ],
     };
     const single = (value) => ({
