@@ -19,7 +19,7 @@
 // at right angles to the average "right tooth -> left tooth" direction. So it is the best mirror line for this arch.
 //
 // Each tooth is represented by one point: the centre of its crown seen from straight above (the middle of its outline),
-// at the middle height of the crown (so it shows at the tooth's centre from every angle; the line is drawn see-through).
+// on the chewing surface right there (a fixed spot on the tooth, marked with a dot on the model).
 // The Vertical numbers use the height of its highest tip (cusp tip / biting edge).
 // Side names are the patient's: Left = 2x (upper) and 3x (lower) teeth, Right = 1x (upper) and 4x (lower).
 // The Compass moves on Final Position are used (edits), so the numbers change live while a tooth is dragged.
@@ -225,14 +225,12 @@ function analyseJaw(pairs, teeth, up) {
   const point = {};
   for (const t of Object.values(teeth)) {
     const top = topOf(t.pos, up);
-    // the middle of the tooth seen from straight above, at the middle height of the crown
+    // the middle of the tooth seen from straight above, on the chewing surface right there
     const c = centreFromAbove(t.pos, up);
     let p3;
-    // height: the middle of the crown, not its top surface. A point inside the middle of the tooth shows at the tooth's
-    // centre from every viewing angle; a point on the top surface looks pushed outward when the model is tilted.
-    // (The line is drawn see-through, so it is still visible.)
-    if (c && c.middle != null) p3 = c.flat.clone().addScaledVector(up, c.middle);
-    else if (c && c.surface != null) p3 = c.flat.clone().addScaledVector(up, c.surface);
+    // height: on the chewing surface itself, so the point is a fixed spot on the tooth (marked with a dot) that turns
+    // with the tooth when the model is rotated
+    if (c && c.surface != null) p3 = c.flat.clone().addScaledVector(up, c.surface);
     else p3 = flat(t.center).addScaledVector(up, top);
     point[t.id] = { flat: flat(p3), top, p: p3 };
   }
@@ -291,6 +289,7 @@ function analyseJaw(pairs, teeth, up) {
         tick(R.p, forward),
         tick(cross, forward),
       ],
+      ends: [lift(L.p), lift(R.p)],
       labels: [
         { position: lift(L.p.clone().lerp(cross, 0.5).addScaledVector(back, LABEL_BACK_MM)), value: leftDist },
         { position: lift(R.p.clone().lerp(cross, 0.5).addScaledVector(back, LABEL_BACK_MM)), value: rightDist },
@@ -298,6 +297,7 @@ function analyseJaw(pairs, teeth, up) {
     };
     const single = (value) => ({
       lines: [[lift(L.p), lift(R.p)], tick(L.p, forward), tick(R.p, forward), tick(centre, forward)],
+      ends: [lift(L.p), lift(R.p)],
       labels: [{ position: lift(centre.clone().addScaledVector(back, LABEL_BACK_MM)), value }],
     });
     return {

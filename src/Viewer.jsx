@@ -1215,6 +1215,8 @@ function SpeeOverlay({ overlay, show }) {
 
 // ---------------- Symmetry: a purple line across the arch for each left/right tooth pair, with numbers (symmetry.js) ----------------
 const SYMMETRY_COLOR = "#6a55c9"; // purple lines and the purple number labels
+const SYMMETRY_LINE_WIDTH = 4; // thickness of the line that carries the distance (pixels)
+const SYMMETRY_TICK_MM = 0.7; // half length of the small upright marks (mm)
 const SYMMETRY_LABEL_HEIGHT_MM = 1.6; // label size in the 3D view (mm): grows and shrinks with zoom, like the teeth
 
 // purple rounded label with white text, like the reference
@@ -1266,15 +1268,46 @@ function SymmetryLabel({ position, text }) {
   );
 }
 
+// small mark across the line (at each tooth and at the midline). It turns with the camera so it always stands
+// straight across the line on screen (upright when the line runs left-right), from every viewing angle.
+function SymmetryTick({ center, along }) {
+  const ref = useRef();
+  const camLocal = useMemo(() => new THREE.Vector3(), []);
+  const dir = useMemo(() => new THREE.Vector3(), []);
+  const pts = useMemo(() => [center.clone(), center.clone()], [center]);
+  useFrame(({ camera }) => {
+    const line = ref.current;
+    if (!line || !line.parent) return;
+    camLocal.copy(camera.position);
+    line.parent.worldToLocal(camLocal);
+    const view = camera.isOrthographicCamera
+      ? new THREE.Vector3(0, 0, 1).transformDirection(camera.matrixWorld).transformDirection(new THREE.Matrix4().copy(line.parent.matrixWorld).invert())
+      : camLocal.sub(center);
+    dir.crossVectors(along, view).normalize();
+    if (!Number.isFinite(dir.x)) return;
+    const a = center.clone().addScaledVector(dir, -SYMMETRY_TICK_MM), b = center.clone().addScaledVector(dir, SYMMETRY_TICK_MM);
+    line.geometry.setPositions([a.x, a.y, a.z, b.x, b.y, b.z]);
+  });
+  return (
+    <Line ref={ref} points={pts} color={SYMMETRY_COLOR} lineWidth={1} renderOrder={10} depthTest={false} depthWrite={false} transparent />
+  );
+}
+
 // overlay: { lines, labels } of one tooth pair, for the chosen direction (symmetry.js)
+// lines[0] = the main line (tooth to tooth); lines[1..] = the small marks (only their middle point is used here)
 // drawn on top of the teeth (depthTest off), so the lines and numbers are never hidden
 function SymmetryOverlay({ overlay, show }) {
   if (!show || !overlay) return null;
   const onTop = { depthTest: false, depthWrite: false, transparent: true };
   return (
     <group>
-      {overlay.lines.map((l, i) => (
-        <Line key={i} points={l} color={SYMMETRY_COLOR} lineWidth={i < 2 ? 2 : 1.5} renderOrder={10} {...onTop} />
+      <Line points={overlay.lines[0]} color={SYMMETRY_COLOR} lineWidth={SYMMETRY_LINE_WIDTH} renderOrder={10} {...onTop} />
+      {overlay.lines.slice(1).map((l, i) => (
+        <SymmetryTick
+          key={i}
+          center={l[0].clone().add(l[l.length - 1]).multiplyScalar(0.5)}
+          along={overlay.lines[0][1].clone().sub(overlay.lines[0][0]).normalize()}
+        />
       ))}
       {overlay.labels.map((l, i) => (
         <SymmetryLabel key={i} position={l.position} text={(Math.round(l.value * 10) / 10).toFixed(1)} />
@@ -1282,6 +1315,9 @@ function SymmetryOverlay({ overlay, show }) {
     </group>
   );
 }
+
+
+
 
 
 
