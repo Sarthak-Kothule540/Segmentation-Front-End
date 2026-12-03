@@ -1213,6 +1213,78 @@ function SpeeOverlay({ overlay, show }) {
 }
 
 
+// ---------------- Symmetry: a purple line across the arch for each left/right tooth pair, with numbers (symmetry.js) ----------------
+const SYMMETRY_COLOR = "#6a55c9"; // purple lines and the purple number labels
+const SYMMETRY_LABEL_HEIGHT_MM = 1.6; // label size in the 3D view (mm): grows and shrinks with zoom, like the teeth
+
+// purple rounded label with white text, like the reference
+function makeSymmetryLabelTexture(text) {
+  const px = 4;
+  const fontSize = 13 * px;
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  const font = `${fontSize}px Roboto, Arial, sans-serif`;
+  ctx.font = font;
+  const padX = 5 * px, padY = 1.5 * px;
+  const w = Math.ceil(ctx.measureText(text).width + 2 * padX);
+  const h = Math.ceil(fontSize * 1.25 + 2 * padY);
+  canvas.width = w;
+  canvas.height = h;
+  const r = 3 * px;
+  ctx.beginPath();
+  ctx.moveTo(r, 0);
+  ctx.arcTo(w, 0, w, h, r);
+  ctx.arcTo(w, h, 0, h, r);
+  ctx.arcTo(0, h, 0, 0, r);
+  ctx.arcTo(0, 0, w, 0, r);
+  ctx.closePath();
+  ctx.fillStyle = SYMMETRY_COLOR;
+  ctx.fill();
+  ctx.font = font;
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, w / 2, h / 2 + px);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return { texture, aspect: w / h };
+}
+
+function SymmetryLabel({ position, text }) {
+  const label = useMemo(() => makeSymmetryLabelTexture(text), [text]);
+  useEffect(() => () => label.texture.dispose(), [label]);
+  return (
+    <sprite
+      position={position}
+      scale={[SYMMETRY_LABEL_HEIGHT_MM * label.aspect, SYMMETRY_LABEL_HEIGHT_MM, 1]}
+      renderOrder={12}
+      raycast={noRaycast}
+    >
+      <spriteMaterial map={label.texture} transparent depthTest={false} depthWrite={false} toneMapped={false} />
+    </sprite>
+  );
+}
+
+// overlay: { lines, labels } of one tooth pair, for the chosen direction (symmetry.js)
+// drawn on top of the teeth (depthTest off), so the lines and numbers are never hidden
+function SymmetryOverlay({ overlay, show }) {
+  if (!show || !overlay) return null;
+  const onTop = { depthTest: false, depthWrite: false, transparent: true };
+  return (
+    <group>
+      {overlay.lines.map((l, i) => (
+        <Line key={i} points={l} color={SYMMETRY_COLOR} lineWidth={i < 2 ? 2 : 1.5} renderOrder={10} {...onTop} />
+      ))}
+      {overlay.labels.map((l, i) => (
+        <SymmetryLabel key={i} position={l.position} text={(Math.round(l.value * 10) / 10).toFixed(1)} />
+      ))}
+    </group>
+  );
+}
+
+
+
 
 
 
@@ -1244,6 +1316,7 @@ export default function Viewer({
   boltonLines = null, // Bolton: { upper: { points, ticks, labels }, lower: ... } from computeBolton (bolton.js)
     crowdingLines = null, // Crowding: { upper: overlay, lower: overlay } of the chosen range (crowding.js)
       speeLines = null, // Spee Curve: { upper: [left, right], lower: [left, right] } overlays (speeCurve.js)
+        symmetryLines = null, // Symmetry: { upper: [pair overlays], lower: [pair overlays] } for the chosen direction (symmetry.js)
   measurePicking = false, // Measurement: a tool is on, so a click on the model adds a point
   onMeasurePick, // called with { point, name, jaw, gum } for every clicked point
   measureRecords = null, // Measurement: the finished measurements of this view (measurement.js)
@@ -1312,7 +1385,8 @@ export default function Viewer({
          {/* <BoltonLine line={boltonLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} below /> */}
          <BoltonLine line={boltonLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} below shiftZ={BOLTON_UPPER_SHIFT_Z} />
                   <CrowdingOverlay overlay={crowdingLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />
-                           {speeLines?.upper.map((o, i) => <SpeeOverlay key={i} overlay={o} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />)}
+                       {speeLines?.upper.map((o, i) => <SpeeOverlay key={i} overlay={o} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />)}
+                         {symmetryLines?.upper.map((o, i) => <SymmetryOverlay key={i} overlay={o} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />)}
 
         </group>
         <group visible={showLower} userData={{ jaw: "lower" }}>
@@ -1349,6 +1423,7 @@ export default function Viewer({
         <BoltonLine line={boltonLines?.lower} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} shiftZ={BOLTON_LOWER_SHIFT_Z} />
          <CrowdingOverlay overlay={crowdingLines?.lower} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />
                  {speeLines?.lower.map((o, i) => <SpeeOverlay key={i} overlay={o} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />)}
+                         {symmetryLines?.lower.map((o, i) => <SymmetryOverlay key={i} overlay={o} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />)}
 
         </group>
       </group>

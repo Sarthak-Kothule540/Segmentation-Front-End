@@ -26,6 +26,8 @@ import { computeCrowding } from "./crowding.js";
 import CrowdingPanel from "./CrowdingPanel.jsx";
 import { computeSpeeCurve } from "./speeCurve.js";
 import SpeeCurvePanel from "./SpeeCurvePanel.jsx";
+import { computeSymmetry } from "./symmetry.js";
+import SymmetryPanel from "./SymmetryPanel.jsx";
 
 
 // import { loadLatCurves, loadStlParts, saveLatCurve } from "./latUtils.js";
@@ -224,6 +226,8 @@ const [showObOj, setShowObOj] = useState(false); // OB/OJ Analysis table (Overbi
 const [showCrowding, setShowCrowding] = useState(false); // Crowding Analysis table + arch curve on the model on/off
 const [crowdingRange, setCrowdingRange] = useState("3-3"); // Crowding: "3-3", "5-5" or "6-6"
 const [showSpee, setShowSpee] = useState(false); // Spee Curve Analysis table + pink lines on the model on/off
+const [showSymmetry, setShowSymmetry] = useState(false); // Symmetry Analysis panel + purple lines on the model on/off
+const [symmetryMode, setSymmetryMode] = useState("coronal"); // Symmetry: "coronal", "sagittal" or "vertical"
 const [sliceValue, setSliceValue] = useState(0); // Occlusion Sliding: slider 0..100 (left back teeth -> front -> right back teeth)
 const [measureMode, setMeasureMode] = useState(null); // Measurement tool in use: null, "distance" or "angle"
 const [measurePending, setMeasurePending] = useState([]); // points clicked so far for the measurement being made
@@ -1446,6 +1450,7 @@ const handleToggleMovement = () => {
   setShowObOj(false);
     setShowCrowding(false);
       setShowSpee(false);
+        setShowSymmetry(false);
   setShowMovement(true);
 };
 
@@ -1558,6 +1563,7 @@ const handleToggleBolton = () => {
    setShowObOj(false);
      setShowCrowding(false);
        setShowSpee(false);
+         setShowSymmetry(false);
   setShowUpper(false); // Bolton opened: upper jaw hidden by default
   setShowBolton(true);
 };
@@ -1617,6 +1623,7 @@ const handleToggleMeasure = () => {
   setShowObOj(false);
     setShowCrowding(false);
       setShowSpee(false);
+        setShowSymmetry(false);
   setShowMeasure(true);
 };
 
@@ -1674,6 +1681,7 @@ const handleToggleSlice = () => {
   setShowObOj(false);
     setShowCrowding(false);
       setShowSpee(false);
+        setShowSymmetry(false);
   setShowOcclusion(false);
   setShowRoot(false);
   setSelectedTooth(null);
@@ -1728,6 +1736,7 @@ const handleToggleObOj = () => {
   setShowSlice(false);
     setShowCrowding(false);
       setShowSpee(false);
+        setShowSymmetry(false);
   setShowUpper(true); // both jaws: overbite / overjet is about how the upper and lower front teeth meet
   setShowLower(true);
   setShowObOj(true);
@@ -1779,6 +1788,7 @@ const handleToggleCrowding = () => {
   // setShowCrowding(true);
     setShowObOj(false);
   setShowSpee(false);
+    setShowSymmetry(false);
   setShowUpper(false); // like the reference: starts with the lower jaw only (the upper jaw button brings it back)
   setShowLower(true);
   setShowCrowding(true);
@@ -1826,10 +1836,66 @@ const handleToggleSpee = () => {
   setMeasureMode(null);
   setShowSlice(false);
   setShowObOj(false);
+//   setShowCrowding(false);
+//   setShowUpper(false); // like the reference: the lower jaw only (the upper jaw button brings it back)
+//     setShowLower(true);
+//   setShowSpee(true);
+// };
+
   setShowCrowding(false);
+  setShowSymmetry(false);
   setShowUpper(false); // like the reference: the lower jaw only (the upper jaw button brings it back)
-    setShowLower(true);
+  setShowLower(true);
   setShowSpee(true);
+};
+
+// ---------------- Symmetry Analysis: are the left and right twin teeth placed like mirror images? (symmetry.js) ----------------
+// works on the teeth on screen: Initial Position, or Final Position with the Compass moves (live while dragging)
+const symmetryActive = showSymmetry && hasSetup && (view === "segment" || view === "automaticSetup");
+
+const symmetry = useMemo(() => {
+  if (!symmetryActive) return null;
+  try {
+    return view === "segment"
+      ? computeSymmetry({ upper: teethOnly(segParts.upper), lower: teethOnly(segParts.lower) })
+      : computeSymmetry({ upper: teethOnly(setupParts.upper), lower: teethOnly(setupParts.lower) }, toothEdits);
+  } catch (err) {
+    console.error("Symmetry failed:", err);
+    return null;
+  }
+}, [symmetryActive, view, segParts, setupParts, toothEdits]);
+
+// what is drawn on the model: per jaw, one line (with its numbers) per tooth pair, for the chosen direction
+const symmetryLines = symmetry
+  ? {
+      upper: symmetry.upper.pairs.map((p) => p.overlay && p.overlay[symmetryMode]),
+      lower: symmetry.lower.pairs.map((p) => p.overlay && p.overlay[symmetryMode]),
+    }
+  : null;
+
+const handleToggleSymmetry = () => {
+  if (busy) return;
+  if (symmetryActive) {
+    setShowSymmetry(false);
+    return;
+  }
+  if (!hasSetup) {
+    alert("Symmetry Analysis needs the teeth. Please do Automatic Setup first.");
+    return;
+  }
+  if (view !== "segment" && view !== "automaticSetup") setView("automaticSetup");
+  // the tables sit on the left, so only one is open; Occlusion Sliding hides the model, so it is closed too
+  setShowMovement(false);
+  setShowBolton(false);
+  setShowMeasure(false);
+  setMeasureMode(null);
+  setShowSlice(false);
+  setShowObOj(false);
+  setShowCrowding(false);
+  setShowSpee(false);
+  setShowUpper(false); // like the reference: the lower jaw only (the upper jaw button brings it back)
+  setShowLower(true);
+  setShowSymmetry(true);
 };
 
 const viewLabels = view === "segment" ? toothLabels : NO_LABELS;
@@ -1896,6 +1962,8 @@ onToggleSuperimpose={handleToggleSuperimpose}
       onToggleCrowding={handleToggleCrowding}
             showSpee={speeActive}
       onToggleSpee={handleToggleSpee}
+        showSymmetry={symmetryActive}
+      onToggleSymmetry={handleToggleSymmetry}
       onStaging={handleStaging}
         setupReady={doneSteps.automaticSetup}
         view={view}
@@ -1941,6 +2009,7 @@ onToggleSuperimpose={handleToggleSuperimpose}
           boltonLines={bolton ? bolton.lines : null}
           crowdingLines={crowdingLines}
             speeLines={speeLines}
+              symmetryLines={symmetryLines}
           measurePicking={measureActive && !!measureMode}
           onMeasurePick={handleMeasurePick}
           measureRecords={measureActive ? measureRecords : null}
@@ -2012,6 +2081,19 @@ onToggleSuperimpose={handleToggleSuperimpose}
           <SpeeCurvePanel
             spee={spee}
             onClose={() => setShowSpee(false)}
+            top={-thirdBarHeight}
+          />
+        )}
+
+
+                {/* Symmetry Analysis on the left: Coronal / Sagittal / Vertical buttons and the numbers (follows the Compass) */}
+        {symmetryActive && (
+          <SymmetryPanel
+            symmetry={symmetry}
+            mode={symmetryMode}
+            onModeChange={setSymmetryMode}
+            jaw={showUpper && !showLower ? "upper" : "lower"}
+            onClose={() => setShowSymmetry(false)}
             top={-thirdBarHeight}
           />
         )}

@@ -15528,6 +15528,8 @@ export default function TopBar({
   onToggleCrowding,
     showSpee,
   onToggleSpee,
+    showSymmetry,
+  onToggleSymmetry,
   onStaging,
 
 }) {
@@ -15969,6 +15971,21 @@ const confirmFileDialog = () => {
   onMouseLeave={toolHoverOff}
 >
   Spee Curve
+</button>
+
+
+
+<button
+  data-bg={showSymmetry ? DONE_COLOR : "transparent"}
+  style={{
+    ...styles.toolButton,
+    background: showSymmetry ? DONE_COLOR : "transparent",
+  }}
+  onClick={onToggleSymmetry}
+  onMouseEnter={toolHoverOn}
+  onMouseLeave={toolHoverOff}
+>
+  Symmetry
 </button>
 
 
