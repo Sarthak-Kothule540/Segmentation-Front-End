@@ -28,6 +28,9 @@ import { computeSpeeCurve } from "./speeCurve.js";
 import SpeeCurvePanel from "./SpeeCurvePanel.jsx";
 import { computeSymmetry } from "./symmetry.js";
 import SymmetryPanel from "./SymmetryPanel.jsx";
+import { computeLandmarks } from "./landmarks.js";
+import LandmarkPanel from "./LandmarkPanel.jsx";
+
 
 
 // import { loadLatCurves, loadStlParts, saveLatCurve } from "./latUtils.js";
@@ -228,6 +231,8 @@ const [crowdingRange, setCrowdingRange] = useState("3-3"); // Crowding: "3-3", "
 const [showSpee, setShowSpee] = useState(false); // Spee Curve Analysis table + pink lines on the model on/off
 const [showSymmetry, setShowSymmetry] = useState(false); // Symmetry Analysis panel + purple lines on the model on/off
 const [symmetryMode, setSymmetryMode] = useState("coronal"); // Symmetry: "coronal", "sagittal" or "vertical"
+const [showLandmark, setShowLandmark] = useState(false); // Landmarks panel + coloured points on the teeth on/off
+const [landmarkKinds, setLandmarkKinds] = useState({ cusp: true, contact: true, facc: true, line: true }); // which landmarks are shown
 const [sliceValue, setSliceValue] = useState(0); // Occlusion Sliding: slider 0..100 (left back teeth -> front -> right back teeth)
 const [measureMode, setMeasureMode] = useState(null); // Measurement tool in use: null, "distance" or "angle"
 const [measurePending, setMeasurePending] = useState([]); // points clicked so far for the measurement being made
@@ -1451,6 +1456,7 @@ const handleToggleMovement = () => {
     setShowCrowding(false);
       setShowSpee(false);
         setShowSymmetry(false);
+          setShowLandmark(false);
   setShowMovement(true);
 };
 
@@ -1564,6 +1570,7 @@ const handleToggleBolton = () => {
      setShowCrowding(false);
        setShowSpee(false);
          setShowSymmetry(false);
+           setShowLandmark(false);
   setShowUpper(false); // Bolton opened: upper jaw hidden by default
   setShowBolton(true);
 };
@@ -1624,6 +1631,7 @@ const handleToggleMeasure = () => {
     setShowCrowding(false);
       setShowSpee(false);
         setShowSymmetry(false);
+          setShowLandmark(false);
   setShowMeasure(true);
 };
 
@@ -1682,6 +1690,7 @@ const handleToggleSlice = () => {
     setShowCrowding(false);
       setShowSpee(false);
         setShowSymmetry(false);
+          setShowLandmark(false);
   setShowOcclusion(false);
   setShowRoot(false);
   setSelectedTooth(null);
@@ -1737,6 +1746,7 @@ const handleToggleObOj = () => {
     setShowCrowding(false);
       setShowSpee(false);
         setShowSymmetry(false);
+          setShowLandmark(false);
   setShowUpper(true); // both jaws: overbite / overjet is about how the upper and lower front teeth meet
   setShowLower(true);
   setShowObOj(true);
@@ -1789,6 +1799,7 @@ const handleToggleCrowding = () => {
     setShowObOj(false);
   setShowSpee(false);
     setShowSymmetry(false);
+      setShowLandmark(false);
   setShowUpper(false); // like the reference: starts with the lower jaw only (the upper jaw button brings it back)
   setShowLower(true);
   setShowCrowding(true);
@@ -1844,6 +1855,7 @@ const handleToggleSpee = () => {
 
   setShowCrowding(false);
   setShowSymmetry(false);
+    setShowLandmark(false);
   setShowUpper(false); // like the reference: the lower jaw only (the upper jaw button brings it back)
   setShowLower(true);
   setShowSpee(true);
@@ -1892,10 +1904,60 @@ const handleToggleSymmetry = () => {
   setShowSlice(false);
   setShowObOj(false);
   setShowCrowding(false);
+//   setShowSpee(false);
+//   setShowUpper(false); // like the reference: the lower jaw only (the upper jaw button brings it back)
+//   setShowLower(true);
+//   setShowSymmetry(true);
+// };
+
+
   setShowSpee(false);
+  setShowLandmark(false);
   setShowUpper(false); // like the reference: the lower jaw only (the upper jaw button brings it back)
   setShowLower(true);
   setShowSymmetry(true);
+};
+
+// ---------------- Landmarks: cusp tips, contact points, FACC point and FACC line on every tooth (landmarks.js) ----------------
+// works on the teeth on screen: Initial Position, or Final Position with the Compass moves (live while dragging)
+const landmarkActive = showLandmark && hasSetup && (view === "segment" || view === "automaticSetup");
+
+const landmarks = useMemo(() => {
+  if (!landmarkActive) return null;
+  try {
+    return view === "segment"
+      ? computeLandmarks({ upper: teethOnly(segParts.upper), lower: teethOnly(segParts.lower) })
+      : computeLandmarks({ upper: teethOnly(setupParts.upper), lower: teethOnly(setupParts.lower) }, toothEdits);
+  } catch (err) {
+    console.error("Landmarks failed:", err);
+    return null;
+  }
+}, [landmarkActive, view, segParts, setupParts, toothEdits]);
+
+const handleToggleLandmark = () => {
+  if (busy) return;
+  if (landmarkActive) {
+    setShowLandmark(false);
+    return;
+  }
+  if (!hasSetup) {
+    alert("Landmarks need the teeth. Please do Automatic Setup first.");
+    return;
+  }
+  if (view !== "segment" && view !== "automaticSetup") setView("automaticSetup");
+  // the tables sit on the left, so only one is open; Occlusion Sliding hides the model, so it is closed too
+  setShowMovement(false);
+  setShowBolton(false);
+  setShowMeasure(false);
+  setMeasureMode(null);
+  setShowSlice(false);
+  setShowObOj(false);
+  setShowCrowding(false);
+  setShowSpee(false);
+  setShowSymmetry(false);
+  setShowUpper(false); // like the reference: the lower jaw seen from above (the upper jaw button brings it back)
+  setShowLower(true);
+  setShowLandmark(true);
 };
 
 const viewLabels = view === "segment" ? toothLabels : NO_LABELS;
@@ -1964,6 +2026,8 @@ onToggleSuperimpose={handleToggleSuperimpose}
       onToggleSpee={handleToggleSpee}
         showSymmetry={symmetryActive}
       onToggleSymmetry={handleToggleSymmetry}
+            showLandmark={landmarkActive}
+      onToggleLandmark={handleToggleLandmark}
       onStaging={handleStaging}
         setupReady={doneSteps.automaticSetup}
         view={view}
@@ -2009,7 +2073,9 @@ onToggleSuperimpose={handleToggleSuperimpose}
           boltonLines={bolton ? bolton.lines : null}
           crowdingLines={crowdingLines}
             speeLines={speeLines}
-              symmetryLines={symmetryLines}
+            symmetryLines={symmetryLines}
+            landmarks={landmarks}
+          landmarkKinds={landmarkKinds}
           measurePicking={measureActive && !!measureMode}
           onMeasurePick={handleMeasurePick}
           measureRecords={measureActive ? measureRecords : null}
@@ -2097,6 +2163,18 @@ onToggleSuperimpose={handleToggleSuperimpose}
             top={-thirdBarHeight}
           />
         )}
+
+                {/* Landmarks on the left: what the colours mean, a switch per kind (follows the Compass) */}
+        {landmarkActive && (
+          <LandmarkPanel
+            landmarks={landmarks}
+            kinds={landmarkKinds}
+            onKindsChange={setLandmarkKinds}
+            onClose={() => setShowLandmark(false)}
+            top={-thirdBarHeight}
+          />
+        )}
+
 
 
 

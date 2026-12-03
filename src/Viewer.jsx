@@ -1373,6 +1373,102 @@ function SymmetryOverlay({ overlay, show }) {
 }
 
 
+// ---------------- Landmarks: coloured points on every tooth and the blue FACC line; hover shows the name (landmarks.js) ----------------
+// red = cusp tips, green = contact points, blue = FACC point and FACC line. The points are hidden behind other teeth
+// like the teeth themselves. Moving the mouse over a point (or a line) shows a small dark label, e.g. "46 Mesiobuccal cusp".
+const LANDMARK_COLOR = { cusp: "#e0343f", contact: "#2fb84a", facc: "#4b5fe0" };
+const LANDMARK_DOT_MM = 0.3; // radius of the coloured dots (mm): they grow and shrink with zoom, like the teeth
+const LANDMARK_HOVER_MM = 0.7; // the mouse "catches" a dot within this distance (mm), so small dots are easy to point at
+const LANDMARK_LINE_WIDTH = 1.5; // FACC line thickness (pixels)
+const landmarkRay = new THREE.Raycaster();
+
+// true when a tooth or the gum is in front of the pointed spot (then that landmark is hidden and gets no label)
+function landmarkHidden(e) {
+  let root = e.object;
+  while (root.parent) root = root.parent;
+  const targets = [];
+  root.traverseVisible((o) => {
+    if (o.isMesh && o.userData && o.userData.measure) targets.push(o);
+  });
+  landmarkRay.set(e.ray.origin, e.ray.direction);
+  const hit = landmarkRay.intersectObjects(targets, false)[0];
+  return !!hit && hit.distance < e.distance - 0.5;
+}
+
+// landmarks: one jaw of computeLandmarks ({ teeth: [{ id, points, faccLine }] }); kinds: { cusp, contact, facc, line }
+function LandmarkOverlay({ landmarks, kinds, show }) {
+  const group = useRef();
+  const [hover, setHover] = useState(null); // { label, position } of the landmark under the mouse
+  useEffect(() => {
+    if (!show) setHover(null);
+  }, [show]);
+  useEffect(() => () => { document.body.style.cursor = ""; }, []);
+  if (!show || !landmarks) return null;
+
+  const over = (label, position) => (e) => {
+    e.stopPropagation();
+    if (landmarkHidden(e)) return;
+    const at = position || (group.current ? group.current.worldToLocal(e.point.clone()) : e.point);
+    setHover({ label, position: at });
+    document.body.style.cursor = "pointer";
+  };
+  const out = () => {
+    setHover(null);
+    document.body.style.cursor = "";
+  };
+
+  return (
+    <group ref={group}>
+      {landmarks.teeth.map((t) => (
+        <group key={t.id}>
+          {kinds.line && t.faccLine && (
+            <Line
+              points={t.faccLine}
+              color={LANDMARK_COLOR.facc}
+              lineWidth={hover && hover.label === `${t.id} FACC line` ? LANDMARK_LINE_WIDTH * 2 : LANDMARK_LINE_WIDTH}
+              onPointerOver={over(`${t.id} FACC line`, null)}
+              onPointerOut={out}
+            />
+          )}
+          {t.points
+            .filter((p) => kinds[p.kind])
+            .map((p) => (
+              <group key={p.label} position={p.position}>
+                <mesh raycast={noRaycast} scale={hover && hover.label === p.label ? 1.6 : 1} renderOrder={3}>
+                  <sphereGeometry args={[LANDMARK_DOT_MM, 16, 12]} />
+                  <meshBasicMaterial color={LANDMARK_COLOR[p.kind]} toneMapped={false} />
+                </mesh>
+                {/* invisible bigger ball that catches the mouse */}
+                <mesh onPointerOver={over(p.label, p.position)} onPointerOut={out}>
+                  <sphereGeometry args={[LANDMARK_HOVER_MM, 8, 6]} />
+                  <meshBasicMaterial visible={false} />
+                </mesh>
+              </group>
+            ))}
+        </group>
+      ))}
+      {hover && (
+        <Html position={hover.position} zIndexRange={[20, 10]} style={{ pointerEvents: "none" }}>
+          <div
+            style={{
+              transform: "translate(12px, -50%)",
+              background: "rgba(34, 34, 42, 0.92)",
+              color: "#fff",
+              padding: "3px 8px",
+              borderRadius: 4,
+              fontSize: 12,
+              fontFamily: "Roboto, Arial, sans-serif",
+              whiteSpace: "nowrap",
+              boxShadow: "0 2px 6px rgba(0, 0, 0, 0.3)",
+            }}
+          >
+            {hover.label}
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+}
 
 
 
@@ -1410,6 +1506,8 @@ export default function Viewer({
     crowdingLines = null, // Crowding: { upper: overlay, lower: overlay } of the chosen range (crowding.js)
       speeLines = null, // Spee Curve: { upper: [left, right], lower: [left, right] } overlays (speeCurve.js)
         symmetryLines = null, // Symmetry: { upper: [pair overlays], lower: [pair overlays] } for the chosen direction (symmetry.js)
+          landmarks = null, // Landmarks: { upper: { teeth }, lower: { teeth } } from computeLandmarks (landmarks.js)
+  landmarkKinds = null, // Landmarks: which kinds are shown { cusp, contact, facc, line }
   measurePicking = false, // Measurement: a tool is on, so a click on the model adds a point
   onMeasurePick, // called with { point, name, jaw, gum } for every clicked point
   measureRecords = null, // Measurement: the finished measurements of this view (measurement.js)
@@ -1480,6 +1578,7 @@ export default function Viewer({
                   <CrowdingOverlay overlay={crowdingLines?.upper} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />
                        {speeLines?.upper.map((o, i) => <SpeeOverlay key={i} overlay={o} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />)}
                          {symmetryLines?.upper.map((o, i) => <SymmetryOverlay key={i} overlay={o} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />)}
+                                  <LandmarkOverlay landmarks={landmarks?.upper} kinds={landmarkKinds} show={!!landmarks && showUpper && segVisible.upperTeeth} />
 
         </group>
         <group visible={showLower} userData={{ jaw: "lower" }}>
@@ -1517,6 +1616,7 @@ export default function Viewer({
          <CrowdingOverlay overlay={crowdingLines?.lower} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />
                  {speeLines?.lower.map((o, i) => <SpeeOverlay key={i} overlay={o} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />)}
                          {symmetryLines?.lower.map((o, i) => <SymmetryOverlay key={i} overlay={o} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />)}
+                                 <LandmarkOverlay landmarks={landmarks?.lower} kinds={landmarkKinds} show={!!landmarks && showLower && segVisible.lowerTeeth} />
 
         </group>
       </group>
