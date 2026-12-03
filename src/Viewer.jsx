@@ -1268,46 +1268,95 @@ function SymmetryLabel({ position, text }) {
   );
 }
 
-// small mark across the line (at each tooth and at the midline). It turns with the camera so it always stands
-// straight across the line on screen (upright when the line runs left-right), from every viewing angle.
-function SymmetryTick({ center, along }) {
-  const ref = useRef();
-  const camLocal = useMemo(() => new THREE.Vector3(), []);
-  const dir = useMemo(() => new THREE.Vector3(), []);
-  const pts = useMemo(() => [center.clone(), center.clone()], [center]);
-  useFrame(({ camera }) => {
-    const line = ref.current;
-    if (!line || !line.parent) return;
-    camLocal.copy(camera.position);
-    line.parent.worldToLocal(camLocal);
-    const view = camera.isOrthographicCamera
-      ? new THREE.Vector3(0, 0, 1).transformDirection(camera.matrixWorld).transformDirection(new THREE.Matrix4().copy(line.parent.matrixWorld).invert())
-      : camLocal.sub(center);
-    dir.crossVectors(along, view).normalize();
-    if (!Number.isFinite(dir.x)) return;
-    const a = center.clone().addScaledVector(dir, -SYMMETRY_TICK_MM), b = center.clone().addScaledVector(dir, SYMMETRY_TICK_MM);
-    line.geometry.setPositions([a.x, a.y, a.z, b.x, b.y, b.z]);
-  });
-  return (
-    <Line ref={ref} points={pts} color={SYMMETRY_COLOR} lineWidth={1} renderOrder={10} depthTest={false} depthWrite={false} transparent />
-  );
+// where the line of sight from the camera through point c first meets the tooth (tris: its triangles, 9 numbers each).
+// Returns null when it does not hit. The bounding ball of the tooth is kept so far-away rays are skipped quickly.
+const symBall = new WeakMap();
+function symFirstHit(tris, c, eye) {
+  let ball = symBall.get(tris);
+  if (!ball) {
+    const m = new THREE.Vector3();
+    for (let i = 0; i < tris.length; i += 3) m.set(m.x + tris[i], m.y + tris[i + 1], m.z + tris[i + 2]);
+    m.divideScalar(tris.length / 3);
+    let r2 = 0;
+    for (let i = 0; i < tris.length; i += 3) {
+      const dx = tris[i] - m.x, dy = tris[i + 1] - m.y, dz = tris[i + 2] - m.z;
+      r2 = Math.max(r2, dx * dx + dy * dy + dz * dz);
+    }
+    ball = { m, r2 };
+    symBall.set(tris, ball);
+  }
+  const ox = eye.x, oy = eye.y, oz = eye.z;
+  let dx = c.x - ox, dy = c.y - oy, dz = c.z - oz;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  dx /= len; dy /= len; dz /= len;
+  let best = Infinity;
+  for (let i = 0; i < tris.length; i += 9) {
+    const ax = tris[i], ay = tris[i + 1], az = tris[i + 2];
+    const e1x = tris[i + 3] - ax, e1y = tris[i + 4] - ay, e1z = tris[i + 5] - az;
+    const e2x = tris[i + 6] - ax, e2y = tris[i + 7] - ay, e2z = tris[i + 8] - az;
+    const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (Math.abs(det) < 1e-12) continue;
+    const inv = 1 / det;
+    const tx = ox - ax, ty = oy - ay, tz = oz - az;
+    const u = (tx * px + ty * py + tz * pz) * inv;
+    if (u < 0 || u > 1) continue;
+    const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x;
+    const v = (dx * qx + dy * qy + dz * qz) * inv;
+    if (v < 0 || u + v > 1) continue;
+    const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
+    if (t > 0 && t < best) best = t;
+  }
+  return best < Infinity ? new THREE.Vector3(ox + dx * best, oy + dy * best, oz + dz * best) : null;
 }
 
-// overlay: { lines, labels } of one tooth pair, for the chosen direction (symmetry.js)
-// lines[0] = the main line (tooth to tooth); lines[1..] = the small marks (only their middle point is used here)
-// drawn on top of the teeth (depthTest off), so the lines and numbers are never hidden
-function SymmetryOverlay({ overlay, show }) {
-  if (!show || !overlay) return null;
+// one tooth pair, for the chosen direction. Every frame (only when the camera moved) the two line ends are put where
+// your line of sight through each tooth's centre meets the tooth surface: so from every angle the end shows at the
+// centre of the tooth and touches it. The small marks stand straight across the line on screen.
+function SymmetryLive({ overlay }) {
+  const main = useRef();
+  const ticks = [useRef(), useRef(), useRef()];
+  const last = useMemo(() => new THREE.Matrix4(), []);
+  const pts0 = useMemo(() => overlay.lines[0].map((p) => p.clone()), [overlay]);
+  const tickPts = useMemo(() => [new THREE.Vector3(), new THREE.Vector3()], []);
+  useEffect(() => { last.elements[0] = NaN; }, [overlay, last]); // recompute after new numbers
+  useFrame(({ camera }) => {
+    const line = main.current;
+    if (!line || !line.parent) return;
+    const parentInv = new THREE.Matrix4().copy(line.parent.matrixWorld).invert();
+    const key = new THREE.Matrix4().multiplyMatrices(parentInv, camera.matrixWorld);
+    if (key.equals(last)) return;
+    last.copy(key);
+    const live = overlay.live;
+    const camLocal = new THREE.Vector3().setFromMatrixPosition(key);
+    const viewDir = new THREE.Vector3(0, 0, -1).transformDirection(key); // camera looks along this
+    const eyeFor = (c) => (camera.isOrthographicCamera ? c.clone().addScaledVector(viewDir, -500) : camLocal);
+    const endOf = (s) => {
+      const eye = eyeFor(s.centre);
+      const hit = symFirstHit(s.tris, s.centre, eye) || s.centre.clone();
+      return hit.addScaledVector(hit.clone().sub(eye).normalize(), -live.lift); // a hair toward the camera
+    };
+    const L = endOf(live.left), R = endOf(live.right);
+    line.geometry.setPositions([L.x, L.y, L.z, R.x, R.y, R.z]);
+    const dl = L.clone().sub(live.origin).dot(live.side), dr = R.clone().sub(live.origin).dot(live.side);
+    const k = dl - dr !== 0 ? Math.min(1, Math.max(0, dl / (dl - dr))) : 0.5;
+    const along = R.clone().sub(L).normalize();
+    [L, R, L.clone().lerp(R, k)].forEach((c, i) => {
+      const tk = ticks[i].current;
+      if (!tk) return;
+      const view = camera.isOrthographicCamera ? viewDir : camLocal.clone().sub(c);
+      const dir = new THREE.Vector3().crossVectors(along, view).normalize();
+      if (!Number.isFinite(dir.x)) return;
+      const a = c.clone().addScaledVector(dir, -SYMMETRY_TICK_MM), b = c.clone().addScaledVector(dir, SYMMETRY_TICK_MM);
+      tk.geometry.setPositions([a.x, a.y, a.z, b.x, b.y, b.z]);
+    });
+  });
   const onTop = { depthTest: false, depthWrite: false, transparent: true };
   return (
     <group>
-      <Line points={overlay.lines[0]} color={SYMMETRY_COLOR} lineWidth={SYMMETRY_LINE_WIDTH} renderOrder={10} {...onTop} />
-      {overlay.lines.slice(1).map((l, i) => (
-        <SymmetryTick
-          key={i}
-          center={l[0].clone().add(l[l.length - 1]).multiplyScalar(0.5)}
-          along={overlay.lines[0][1].clone().sub(overlay.lines[0][0]).normalize()}
-        />
+      <Line ref={main} points={pts0} color={SYMMETRY_COLOR} lineWidth={SYMMETRY_LINE_WIDTH} renderOrder={10} {...onTop} />
+      {ticks.map((r, i) => (
+        <Line key={i} ref={r} points={tickPts} color={SYMMETRY_COLOR} lineWidth={2} renderOrder={10} {...onTop} />
       ))}
       {overlay.labels.map((l, i) => (
         <SymmetryLabel key={i} position={l.position} text={(Math.round(l.value * 10) / 10).toFixed(1)} />
@@ -1315,6 +1364,14 @@ function SymmetryOverlay({ overlay, show }) {
     </group>
   );
 }
+
+// overlay: { lines, labels, live } of one tooth pair, for the chosen direction (symmetry.js)
+// drawn on top of the teeth (depthTest off), so the lines and numbers are never hidden
+function SymmetryOverlay({ overlay, show }) {
+  if (!show || !overlay) return null;
+  return <SymmetryLive overlay={overlay} />;
+}
+
 
 
 

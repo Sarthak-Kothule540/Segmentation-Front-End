@@ -232,7 +232,10 @@ function analyseJaw(pairs, teeth, up) {
     // with the tooth when the model is rotated
     if (c && c.surface != null) p3 = c.flat.clone().addScaledVector(up, c.surface);
     else p3 = flat(t.center).addScaledVector(up, top);
-    point[t.id] = { flat: flat(p3), top, p: p3 };
+    // the tooth's inner centre (middle height): the 3D view puts the line end where your line of sight through this
+    // inner centre meets the tooth surface, so the end always shows at the tooth's centre and touches the tooth
+    const mid = c && c.middle != null ? c.flat.clone().addScaledVector(up, c.middle) : p3.clone();
+    point[t.id] = { flat: flat(p3), top, p: p3, mid, tris: t.pos };
   }
 
   const full = pairs.filter((pr) => point[pr.left] && point[pr.right]);
@@ -300,13 +303,19 @@ function analyseJaw(pairs, teeth, up) {
       ends: [lift(L.p), lift(R.p)],
       labels: [{ position: lift(centre.clone().addScaledVector(back, LABEL_BACK_MM)), value }],
     });
+    // for the 3D view: lets it place the line ends on the tooth surface facing the camera (see Viewer SymmetryOverlay)
+    const live = { left: { centre: L.mid, tris: L.tris }, right: { centre: R.mid, tris: R.tris }, origin, side, lift: LIFT_MM };
+    coronal.live = live;
+    const sag = single(sagittal), vert = single(vertical);
+    sag.live = live;
+    vert.live = live;
     return {
       ...pr,
       leftDist,
       rightDist,
       sagittal,
       vertical,
-      overlay: { coronal, sagittal: single(sagittal), vertical: single(vertical) },
+      overlay: { coronal, sagittal: sag, vertical: vert },
       missing: [],
     };
   });
