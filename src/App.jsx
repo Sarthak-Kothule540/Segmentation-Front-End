@@ -32,6 +32,7 @@ import { computeLandmarks } from "./landmarks.js";
 import LandmarkPanel from "./LandmarkPanel.jsx";
 import SmoothingPanel from "./SmoothingPanel.jsx";
 import { SCULPT_DEFAULTS, copyPositions, setPositions } from "./sculpt.js";
+import { computeArch } from "./arch.js";
 
 
 
@@ -236,6 +237,7 @@ const [symmetryMode, setSymmetryMode] = useState("coronal"); // Symmetry: "coron
 const [showLandmark, setShowLandmark] = useState(false); // Landmarks panel + coloured points on the teeth on/off
 const [landmarkKinds, setLandmarkKinds] = useState({ cusp: true, contact: true, facc: true, line: true }); // which landmarks are shown
 const [showSmoothing, setShowSmoothing] = useState(false); // Smoothing (Crown Repair, Carving Knife) panel on/off
+const [showArch, setShowArch] = useState(false); // Arch: grey arch form curve along the teeth of each jaw on/off
 const [smoothTool, setSmoothTool] = useState(null); // Smoothing: null, "pull", "intrude" or "smooth"
 const [smoothSettings, setSmoothSettings] = useState(SCULPT_DEFAULTS); // Smoothing: { pull: { size, strength }, ... }
 const [smoothPart, setSmoothPart] = useState(null); // Smoothing: file name of the selected tooth ("11.stl"), or null
@@ -2129,6 +2131,39 @@ const sculpt = smoothActive
     }
   : null;
 
+// const viewLabels = view === "segment" ? toothLabels : NO_LABELS;
+// ---------------- Arch: one smooth grey curve along the outside of the teeth of each jaw (arch.js) ----------------
+// works on the teeth on screen: Initial Position, or Final Position with the Compass moves (live while dragging)
+const archActive = showArch && hasSetup && (view === "segment" || view === "automaticSetup");
+
+const arch = useMemo(() => {
+  if (!archActive) return null;
+  try {
+    return view === "segment"
+      ? computeArch({ upper: teethOnly(segParts.upper), lower: teethOnly(segParts.lower) })
+      : computeArch({ upper: teethOnly(setupParts.upper), lower: teethOnly(setupParts.lower) }, toothEdits);
+  } catch (err) {
+    console.error("Arch failed:", err);
+    return null;
+  }
+}, [archActive, view, segParts, setupParts, toothEdits]);
+
+const handleToggleArch = () => {
+  if (busy) return;
+  if (archActive) {
+    setShowArch(false);
+    return;
+  }
+  if (!hasSetup) {
+    alert("Arch needs the teeth. Please do Automatic Setup first.");
+    return;
+  }
+  if (view !== "segment" && view !== "automaticSetup") setView("automaticSetup");
+  setShowUpper(true); // like the reference: both jaws, one curve on each
+  setShowLower(true);
+  setShowArch(true);
+};
+
 const viewLabels = view === "segment" ? toothLabels : NO_LABELS;
 const viewTrimlines = view === "generateTrimline" ? trimlines : NO_RESULT;
 const viewResults =
@@ -2199,6 +2234,8 @@ onToggleSuperimpose={handleToggleSuperimpose}
       onToggleLandmark={handleToggleLandmark}
             showSmoothing={smoothActive}
       onToggleSmoothing={handleToggleSmoothing}
+       showArch={archActive}
+      onToggleArch={handleToggleArch}
       onStaging={handleStaging}
         setupReady={doneSteps.automaticSetup}
         view={view}
@@ -2247,6 +2284,7 @@ onToggleSuperimpose={handleToggleSuperimpose}
             symmetryLines={symmetryLines}
             landmarks={landmarks}
           landmarkKinds={landmarkKinds}
+          archLines={arch}
           measurePicking={measureActive && !!measureMode}
           onMeasurePick={handleMeasurePick}
           measureRecords={measureActive ? measureRecords : null}

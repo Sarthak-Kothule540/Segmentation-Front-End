@@ -1389,6 +1389,18 @@ function SymmetryOverlay({ overlay, show }) {
   return <SymmetryLive overlay={overlay} />;
 }
 
+// ---------------- Arch: the grey arch form curve along the outside of the teeth of one jaw (arch.js) ----------------
+// Hidden behind teeth like the teeth themselves; the mouse goes through it (tooth clicks still work).
+const ARCH_COLOR = "#8a8a8a";
+const ARCH_LINE_WIDTH = 2.5; // pixels
+
+// arch: one jaw of computeArch ({ points: [Vector3] })
+function ArchLine({ arch, show }) {
+  if (!show || !arch || !arch.points || arch.points.length < 2) return null;
+  return <Line points={arch.points} color={ARCH_COLOR} lineWidth={ARCH_LINE_WIDTH} raycast={noRaycast} />;
+}
+
+// ---------------- Landmarks: coloured points on every tooth and the blue FACC line; hover shows the name (landmarks.js) ----------------
 
 // ---------------- Landmarks: coloured points on every tooth and the blue FACC line; hover shows the name (landmarks.js) ----------------
 // red = cusp tips, green = contact points, blue = FACC point and FACC line. The points are hidden behind other teeth
@@ -1525,6 +1537,7 @@ export default function Viewer({
         symmetryLines = null, // Symmetry: { upper: [pair overlays], lower: [pair overlays] } for the chosen direction (symmetry.js)
           landmarks = null, // Landmarks: { upper: { teeth }, lower: { teeth } } from computeLandmarks (landmarks.js)
   landmarkKinds = null, // Landmarks: which kinds are shown { cusp, contact, facc, line }
+   archLines = null, // Arch: { upper: { points }, lower: { points } } from computeArch (arch.js)
   measurePicking = false, // Measurement: a tool is on, so a click on the model adds a point
   onMeasurePick, // called with { point, name, jaw, gum } for every clicked point
   measureRecords = null, // Measurement: the finished measurements of this view (measurement.js)
@@ -1598,6 +1611,7 @@ export default function Viewer({
                        {speeLines?.upper.map((o, i) => <SpeeOverlay key={i} overlay={o} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />)}
                          {symmetryLines?.upper.map((o, i) => <SymmetryOverlay key={i} overlay={o} show={showUpper && segVisible.upperTeeth && !(showLower && segVisible.lowerTeeth)} />)}
                                   <LandmarkOverlay landmarks={landmarks?.upper} kinds={landmarkKinds} show={!!landmarks && showUpper && segVisible.upperTeeth} />
+                                  <ArchLine arch={archLines?.upper} show={!!archLines && showUpper && segVisible.upperTeeth} />
 
         </group>
         <group visible={showLower} userData={{ jaw: "lower" }}>
@@ -1637,6 +1651,7 @@ export default function Viewer({
                  {speeLines?.lower.map((o, i) => <SpeeOverlay key={i} overlay={o} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />)}
                          {symmetryLines?.lower.map((o, i) => <SymmetryOverlay key={i} overlay={o} show={showLower && segVisible.lowerTeeth && !(showUpper && segVisible.upperTeeth)} />)}
                                  <LandmarkOverlay landmarks={landmarks?.lower} kinds={landmarkKinds} show={!!landmarks && showLower && segVisible.lowerTeeth} />
+                                 <ArchLine arch={archLines?.lower} show={!!archLines && showLower && segVisible.lowerTeeth} />
 
         </group>
       </group>

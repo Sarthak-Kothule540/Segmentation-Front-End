@@ -15534,6 +15534,8 @@ export default function TopBar({
   onToggleLandmark,
     showSmoothing,
   onToggleSmoothing,
+   showArch,
+  onToggleArch,
   onStaging,
 
 }) {
@@ -16019,6 +16021,19 @@ const confirmFileDialog = () => {
   onMouseLeave={toolHoverOff}
 >
   Smoothing
+</button>
+
+<button
+  data-bg={showArch ? DONE_COLOR : "transparent"}
+  style={{
+    ...styles.toolButton,
+    background: showArch ? DONE_COLOR : "transparent",
+  }}
+  onClick={onToggleArch}
+  onMouseEnter={toolHoverOn}
+  onMouseLeave={toolHoverOff}
+>
+  Arch
 </button>
 
 
