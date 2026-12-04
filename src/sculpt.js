@@ -22,8 +22,10 @@ export const SCULPT_LIMITS = {
   smooth: { min: 0.1, max: 2, step: 0.01 }, // Smooth amount
 };
 
-// the open gum edge of the crown is kept in place by Smooth, so the crown border does not shrink
-const KEEP_EDGE_FOR_SMOOTH = true;
+// Smooth: true = the jagged crown border is smoothed too (along the border line only)
+const SMOOTH_BORDER = true;
+// Smooth: the border's step back out is this much bigger than its step in (keeps the border from shrinking)
+const BORDER_BACK = 1.05;
 // Smooth: small smoothing passes per frame while the mouse is held (more = stronger, flattens wider bumps)
 const SMOOTH_PASSES = 6;
 
@@ -95,13 +97,19 @@ function sculptData(geo) {
     nbr[fill[c]++] = a; nbr[fill[c]++] = b;
   }
   const edge = new Uint8Array(n);
+  const edgeNbr = new Map(); // crown border point -> its neighbours along the border
   for (const [key, uses] of edgeUse) {
     if (uses !== 1) continue;
-    edge[Math.floor(key / n)] = 1;
-    edge[key % n] = 1;
+    const a = Math.floor(key / n), b = key % n;
+    edge[a] = 1;
+    edge[b] = 1;
+    if (!edgeNbr.has(a)) edgeNbr.set(a, []);
+    if (!edgeNbr.has(b)) edgeNbr.set(b, []);
+    edgeNbr.get(a).push(b);
+    edgeNbr.get(b).push(a);
   }
 
-  d = { count: n, reps: Int32Array.from(reps), copies, start, nbr, edge };
+  d = { count: n, reps: Int32Array.from(reps), copies, start, nbr, edge, edgeNbr };
   dataCache.set(geo, d);
   return d;
 }
@@ -169,7 +177,22 @@ export function sculptStamp(geo, center, normal, tool, size, strength) {
       for (let k = 0; k < hit.length; k++) {
         const i = hit[k];
         const s = d.start[i], e = d.start[i + 1];
-        if (e === s || (KEEP_EDGE_FOR_SMOOTH && d.edge[i])) {
+        if (d.edge[i]) {
+          // crown border (gum edge): smoothed only ALONG the border, toward the middle of its two border
+          // neighbours, so a jagged edge becomes a smooth line but the border stays where the crown ends
+          const list = SMOOTH_BORDER ? d.edgeNbr.get(i) : null;
+          if (!list || !list.length) {
+            target[3 * k] = p[3 * i]; target[3 * k + 1] = p[3 * i + 1]; target[3 * k + 2] = p[3 * i + 2];
+            continue;
+          }
+          let x = 0, y = 0, z = 0;
+          for (const q of list) {
+            x += p[3 * q]; y += p[3 * q + 1]; z += p[3 * q + 2];
+          }
+          target[3 * k] = x / list.length; target[3 * k + 1] = y / list.length; target[3 * k + 2] = z / list.length;
+          continue;
+        }
+        if (e === s) {
           target[3 * k] = p[3 * i]; target[3 * k + 1] = p[3 * i + 1]; target[3 * k + 2] = p[3 * i + 2];
           continue;
         }
@@ -186,6 +209,27 @@ export function sculptStamp(geo, center, normal, tool, size, strength) {
         p[3 * i] += (target[3 * k] - p[3 * i]) * a;
         p[3 * i + 1] += (target[3 * k + 1] - p[3 * i + 1]) * a;
         p[3 * i + 2] += (target[3 * k + 2] - p[3 * i + 2]) * a;
+      }
+      // crown border: a slightly bigger step back out along the border (Taubin), so the jagged teeth of the
+      // edge go away but the border line itself does not pull in / get shorter
+      if (SMOOTH_BORDER) {
+        const moves = [];
+        for (let k = 0; k < hit.length; k++) {
+          const i = hit[k];
+          const list = d.edge[i] ? d.edgeNbr.get(i) : null;
+          if (!list || !list.length) continue;
+          let x = 0, y = 0, z = 0;
+          for (const q of list) {
+            x += p[3 * q]; y += p[3 * q + 1]; z += p[3 * q + 2];
+          }
+          moves.push(i, x / list.length, y / list.length, z / list.length, amount * weight[k]);
+        }
+        for (let m = 0; m < moves.length; m += 5) {
+          const i = moves[m], a = -moves[m + 4] * BORDER_BACK;
+          p[3 * i] += (moves[m + 1] - p[3 * i]) * a;
+          p[3 * i + 1] += (moves[m + 2] - p[3 * i + 1]) * a;
+          p[3 * i + 2] += (moves[m + 3] - p[3 * i + 2]) * a;
+        }
       }
     }
   }
