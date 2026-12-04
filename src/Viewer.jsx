@@ -258,9 +258,9 @@ const IDENTITY_MATRIX = new THREE.Matrix4(); // tooth not moved (all views excep
         {whole && gumOnlyGeo && (
           <mesh
             geometry={gumOnlyGeo}
-            visible={showGum}
+            visible={showGum && !fadeOthers}
             userData={{ measure: true, part: "gum" }} // Measurement can click on it
-            onPointerMove={showGum ? moveHandler : undefined}
+            onPointerMove={showGum && !fadeOthers ? moveHandler : undefined}
           >
             {/* <meshStandardMaterial
               color={GUM_COLOR}
@@ -301,7 +301,7 @@ const IDENTITY_MATRIX = new THREE.Matrix4(); // tooth not moved (all views excep
 
           const gum = isGum(p.name);
           // the plain Gum.stl is replaced by the gum with base
-          const visible = gum ? showGum && !whole : showTeeth;
+          const visible = gum ? showGum && !whole && !fadeOthers : showTeeth;
           const occ = !gum && occlusionGeos ? occlusionGeos[p.name] : null;
           const occGeo = occ ? occ.geo : null;
 
