@@ -18,7 +18,7 @@ const JAW_COLOR = "#F7E0C5"; //  raw scan
 const GUM_COLOR = "#D47575"; // gum after Segment
 const TEETH_COLOR = "#EEDBD8"; // teeth after Segment
 const SELECTED_TOOTH_COLOR = "#F5D49A"; // Compass: the tooth that was clicked on Final Position
-const FADE_OPACITY = 0.6; // Smoothing: how see-through the other teeth and the gum are (0 = invisible, 1 = solid)
+const FADE_OPACITY = 1; // Smoothing: how see-through the other teeth and the gum are (0 = invisible, 1 = solid)
 const LINE_COLOR = "green"; // LAT spline
 const HANDLE_COLOR = "#4a5cff"; // editable points
 
