@@ -30,6 +30,8 @@ import { computeSymmetry } from "./symmetry.js";
 import SymmetryPanel from "./SymmetryPanel.jsx";
 import { computeLandmarks } from "./landmarks.js";
 import LandmarkPanel from "./LandmarkPanel.jsx";
+import SmoothingPanel from "./SmoothingPanel.jsx";
+import { SCULPT_DEFAULTS, copyPositions, setPositions } from "./sculpt.js";
 
 
 
@@ -233,6 +235,14 @@ const [showSymmetry, setShowSymmetry] = useState(false); // Symmetry Analysis pa
 const [symmetryMode, setSymmetryMode] = useState("coronal"); // Symmetry: "coronal", "sagittal" or "vertical"
 const [showLandmark, setShowLandmark] = useState(false); // Landmarks panel + coloured points on the teeth on/off
 const [landmarkKinds, setLandmarkKinds] = useState({ cusp: true, contact: true, facc: true, line: true }); // which landmarks are shown
+const [showSmoothing, setShowSmoothing] = useState(false); // Smoothing (Crown Repair, Carving Knife) panel on/off
+const [smoothTool, setSmoothTool] = useState(null); // Smoothing: null, "pull", "intrude" or "smooth"
+const [smoothSettings, setSmoothSettings] = useState(SCULPT_DEFAULTS); // Smoothing: { pull: { size, strength }, ... }
+const [smoothPart, setSmoothPart] = useState(null); // Smoothing: file name of the selected tooth ("11.stl"), or null
+const [smoothGeos, setSmoothGeos] = useState({}); // Smoothing: working copy of every tooth changed so far { "11.stl": geometry }
+const [smoothHistory, setSmoothHistory] = useState({ undo: [], redo: [] }); // Smoothing: saved shapes, one per brush stroke
+const [smoothMsg, setSmoothMsg] = useState(null); // Smoothing: short warning at the top of the panel
+const keepEditsRef = useRef(false); // Smoothing Save: the new teeth must not clear the Compass moves
 const [sliceValue, setSliceValue] = useState(0); // Occlusion Sliding: slider 0..100 (left back teeth -> front -> right back teeth)
 const [measureMode, setMeasureMode] = useState(null); // Measurement tool in use: null, "distance" or "angle"
 const [measurePending, setMeasurePending] = useState([]); // points clicked so far for the measurement being made
@@ -1083,8 +1093,13 @@ const setupWithGum = (jaw) => {
     if (!setupParts[jaw]) return null;
   // Compass: a tooth moved by hand gets its extra move as a matrix (the geometry itself stays the same)
   const teeth = setupParts[jaw].map((p) => {
-    const edit = !isGumPart(p) && toothEdits[toothId(p.name)];
-    return edit ? { ...p, matrix: edit } : p;
+    // const edit = !isGumPart(p) && toothEdits[toothId(p.name)];
+    // return edit ? { ...p, matrix: edit } : p;
+        const edit = !isGumPart(p) && toothEdits[toothId(p.name)];
+    // Smoothing: a tooth being worked on is shown as its working copy
+    const work = smoothGeos[p.name];
+    const q = work ? { ...p, geo: work } : p;
+    return edit ? { ...q, matrix: edit } : q;
   });
   if (teeth.some(isGumPart)) return teeth; // the exe already made a gum, so use it
   // const gum = wholeGum[jaw]
@@ -1314,10 +1329,24 @@ const movement = useMemo(() => {
 // }, [setupParts]);
 
 // a new Automatic Setup result: forget the hand moves, the selected tooth and the Undo / Redo steps
+// useEffect(() => {
+//   setToothEdits({});
+//   setSelectedTooth(null);
+//   setEditHistory({ undo: [], redo: [] });
+// }, [setupParts]);
+
+
 useEffect(() => {
+  if (keepEditsRef.current) {
+    keepEditsRef.current = false; // the teeth only got their Smoothing changes: keep the Compass moves
+    return;
+  }
   setToothEdits({});
   setSelectedTooth(null);
   setEditHistory({ undo: [], redo: [] });
+  setSmoothGeos({}); // Smoothing: the old working copies belong to the old result
+  setSmoothHistory({ undo: [], redo: [] });
+  setSmoothPart(null);
 }, [setupParts]);
 
 // where the compass sits: crown center and tooth directions of the selected tooth, where it is now
@@ -1960,6 +1989,146 @@ const handleToggleLandmark = () => {
   setShowLandmark(true);
 };
 
+// ---------------- Smoothing (Crown Repair, Carving Knife): change the shape of a tooth with a brush (sculpt.js) ----------------
+// Final Position only. Click a tooth, choose Pull / Intrude / Smooth, then press and drag on the tooth.
+// The changes are made on copies of the teeth; Save puts them into the Final Position teeth, Cancel throws them away.
+const smoothActive = showSmoothing && hasSetup && view === "automaticSetup";
+const allSetupTeeth = () => [...teethOnly(setupParts.upper), ...teethOnly(setupParts.lower)];
+
+const endSmoothing = () => {
+  setSmoothGeos({});
+  setSmoothHistory({ undo: [], redo: [] });
+  setSmoothPart(null);
+  setSmoothTool(null);
+  setSmoothMsg(null);
+  setShowSmoothing(false);
+};
+
+// Save: the changed teeth replace the Final Position teeth (the tables / analyses then use the new shape)
+const saveSmoothing = () => {
+  const geos = smoothGeos;
+  if (Object.keys(geos).length) {
+    const swap = (list) => list && list.map((p) => (geos[p.name] ? { ...p, geo: geos[p.name] } : p));
+    keepEditsRef.current = true;
+    setSetupParts((prev) => ({ upper: swap(prev.upper), lower: swap(prev.lower) }));
+  }
+  endSmoothing();
+};
+
+// Cancel: forget every change made since the panel was opened
+const cancelSmoothing = () => {
+  Object.values(smoothGeos).forEach((g) => g.dispose());
+  endSmoothing();
+};
+
+// a click on a tooth: select it and make its working copy (once)
+const handleSmoothSelect = (partName) => {
+  setSmoothMsg(null);
+  setSmoothPart(partName);
+  if (smoothGeos[partName]) return;
+  const orig = allSetupTeeth().find((p) => p.name === partName);
+  if (orig) setSmoothGeos((prev) => (prev[partName] ? prev : { ...prev, [partName]: orig.geo.clone() }));
+};
+
+// a brush stroke starts: remember the shape before it (one Undo step); a new stroke clears Redo
+const handleSmoothStrokeStart = (partName) => {
+  const geo = smoothGeos[partName];
+  if (!geo) return;
+  const positions = copyPositions(geo);
+  setSmoothHistory((h) => ({ undo: [...h.undo, { part: partName, positions }].slice(-50), redo: [] }));
+};
+
+const handleSmoothUndo = () => {
+  const step = smoothHistory.undo[smoothHistory.undo.length - 1];
+  const geo = step && smoothGeos[step.part];
+  if (!geo) return;
+  const now = copyPositions(geo);
+  setPositions(geo, step.positions);
+  setSmoothHistory((h) => ({ undo: h.undo.slice(0, -1), redo: [...h.redo, { part: step.part, positions: now }] }));
+  setSmoothPart(step.part);
+};
+const handleSmoothRedo = () => {
+  const step = smoothHistory.redo[smoothHistory.redo.length - 1];
+  const geo = step && smoothGeos[step.part];
+  if (!geo) return;
+  const now = copyPositions(geo);
+  setPositions(geo, step.positions);
+  setSmoothHistory((h) => ({ undo: [...h.undo, { part: step.part, positions: now }], redo: h.redo.slice(0, -1) }));
+  setSmoothPart(step.part);
+};
+// reset: the selected tooth goes back to its shape before Smoothing (can be undone)
+const handleSmoothReset = () => {
+  const geo = smoothPart && smoothGeos[smoothPart];
+  const orig = smoothPart && allSetupTeeth().find((p) => p.name === smoothPart);
+  if (!geo || !orig) return;
+  handleSmoothStrokeStart(smoothPart);
+  setPositions(geo, orig.geo.attributes.position.array);
+};
+
+// choosing a tool before a tooth: the same warning as the reference
+const handleSmoothTool = (tool) => {
+  setSmoothTool(tool);
+  if (tool && !smoothPart) setSmoothMsg("Please select the teeth to repair first");
+};
+useEffect(() => {
+  if (!smoothMsg) return;
+  const t = setTimeout(() => setSmoothMsg(null), 3000);
+  return () => clearTimeout(t);
+}, [smoothMsg]);
+
+// Ctrl+Z / Ctrl+Y undo and redo the brush strokes while Smoothing is open
+if (smoothActive) undoKeysRef.current = { handleUndo: handleSmoothUndo, handleRedo: handleSmoothRedo };
+
+const handleToggleSmoothing = () => {
+  if (busy) return;
+  if (smoothActive) {
+    saveSmoothing(); // pressing Smoothing again closes it and keeps the changes
+    return;
+  }
+  if (!hasSetup) {
+    alert("Smoothing works on the teeth of Final Position. Please do Automatic Setup first.");
+    return;
+  }
+  setView("automaticSetup");
+  // the analyses are made from the teeth, so they are closed while the shape changes (they update after Save)
+  setShowMovement(false);
+  setShowBolton(false);
+  setShowMeasure(false);
+  setMeasureMode(null);
+  setShowSlice(false);
+  setShowObOj(false);
+  setShowCrowding(false);
+  setShowSpee(false);
+  setShowSymmetry(false);
+  setShowLandmark(false);
+  setShowRoot(false);
+  setShowOcclusion(false);
+  setSelectedTooth(null); // no Compass while Smoothing
+  setSmoothSettings(SCULPT_DEFAULTS);
+  setShowSmoothing(true);
+};
+
+// another tool opened, or the view changed: Smoothing closes and keeps its changes
+const otherToolOpen =
+  showMovement || showBolton || showMeasure || showSlice || showObOj || showCrowding ||
+  showSpee || showSymmetry || showLandmark || showRoot || showOcclusion;
+useEffect(() => {
+  if (showSmoothing && (otherToolOpen || !smoothActive)) saveSmoothing();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [otherToolOpen, smoothActive]);
+
+// what the brush in the Viewer needs (null = Smoothing closed)
+const sculpt = smoothActive
+  ? {
+      tool: smoothPart ? smoothTool : null,
+      size: smoothTool ? smoothSettings[smoothTool].size : 1,
+      strength: smoothTool ? smoothSettings[smoothTool].strength : 1,
+      part: smoothPart,
+      onSelect: handleSmoothSelect,
+      onStrokeStart: handleSmoothStrokeStart,
+    }
+  : null;
+
 const viewLabels = view === "segment" ? toothLabels : NO_LABELS;
 const viewTrimlines = view === "generateTrimline" ? trimlines : NO_RESULT;
 const viewResults =
@@ -2028,6 +2197,8 @@ onToggleSuperimpose={handleToggleSuperimpose}
       onToggleSymmetry={handleToggleSymmetry}
             showLandmark={landmarkActive}
       onToggleLandmark={handleToggleLandmark}
+            showSmoothing={smoothActive}
+      onToggleSmoothing={handleToggleSmoothing}
       onStaging={handleStaging}
         setupReady={doneSteps.automaticSetup}
         view={view}
@@ -2081,9 +2252,13 @@ onToggleSuperimpose={handleToggleSuperimpose}
           measureRecords={measureActive ? measureRecords : null}
           measurePending={measurePending}
           // toothPicking={view === "automaticSetup" && hasSetup && !(measureActive && measureMode)}
-          toothPicking={view === "automaticSetup" && hasSetup && !(measureActive && measureMode) && !sliceActive}
+          // toothPicking={view === "automaticSetup" && hasSetup && !(measureActive && measureMode) && !sliceActive}
+          // onToothPick={handleToothPick}
+          // selectedPart={selectedPart}
+            toothPicking={view === "automaticSetup" && hasSetup && !(measureActive && measureMode) && !sliceActive && !smoothActive}
           onToothPick={handleToothPick}
-          selectedPart={selectedPart}
+          selectedPart={smoothActive ? smoothPart : selectedPart}
+          sculpt={sculpt}
           compass={compass}
           showCompass={showCompass}
           onCompassMove={handleCompassMove}
@@ -2175,6 +2350,27 @@ onToggleSuperimpose={handleToggleSuperimpose}
           />
         )}
 
+
+              {/* Smoothing on the right: Crown Repair, Carving Knife tab */}
+        {smoothActive && (
+          <SmoothingPanel
+            tool={smoothTool}
+            onToolChange={handleSmoothTool}
+            settings={smoothTool ? smoothSettings[smoothTool] : null}
+            onSettingsChange={(v) => setSmoothSettings((prev) => ({ ...prev, [smoothTool]: v }))}
+            tooth={smoothPart ? toothId(smoothPart) : null}
+            message={smoothMsg}
+            canReset={!!smoothPart && !!smoothGeos[smoothPart]}
+            canUndo={smoothHistory.undo.length > 0}
+            canRedo={smoothHistory.redo.length > 0}
+            onReset={handleSmoothReset}
+            onUndo={handleSmoothUndo}
+            onRedo={handleSmoothRedo}
+            onSave={saveSmoothing}
+            onCancel={cancelSmoothing}
+            top={-thirdBarHeight}
+          />
+        )}
 
 
 

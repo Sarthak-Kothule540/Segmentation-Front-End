@@ -10,12 +10,15 @@ import { MeasureOverlay, MeasurePicker } from "./MeasureView.jsx";
 import { ToothCompass, ToothPicker } from "./ToothCompass.jsx";
 import { SliceScene } from "./OcclusionSlice.jsx";
 
+import { SmoothingTool } from "./SmoothingTool.jsx";
+
 
 // ---- Colors and sizes ----
 const JAW_COLOR = "#F7E0C5"; //  raw scan
 const GUM_COLOR = "#D47575"; // gum after Segment
 const TEETH_COLOR = "#EEDBD8"; // teeth after Segment
 const SELECTED_TOOTH_COLOR = "#F5D49A"; // Compass: the tooth that was clicked on Final Position
+const FADE_OPACITY = 0.3; // Smoothing: how see-through the other teeth and the gum are (0 = invisible, 1 = solid)
 const LINE_COLOR = "green"; // LAT spline
 const HANDLE_COLOR = "#4a5cff"; // editable points
 
@@ -213,7 +216,8 @@ const IDENTITY_MATRIX = new THREE.Matrix4(); // tooth not moved (all views excep
 
 
 // function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occlusion }) {
-function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occlusion, selectedPart = null }) {
+// function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occlusion, selectedPart = null }) {
+ function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occlusion, selectedPart = null, fadeOthers = false }) {
   // Occlusion on: a vertex-colored copy of every tooth that comes close to the other jaw
   const occlusionGeos = useMemo(() => {
     if (!occlusion || !parts) return null;
@@ -258,7 +262,16 @@ function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occ
             userData={{ measure: true, part: "gum" }} // Measurement can click on it
             onPointerMove={showGum ? moveHandler : undefined}
           >
-            <meshStandardMaterial
+            {/* <meshStandardMaterial
+              color={GUM_COLOR}
+              side={THREE.DoubleSide}
+              polygonOffset
+              polygonOffsetFactor={8} */}
+              <meshStandardMaterial
+              key={fadeOthers ? "fade" : "solid"} // Smoothing: the gum is see-through
+              transparent={fadeOthers}
+              opacity={fadeOthers ? FADE_OPACITY : 1}
+              depthWrite={!fadeOthers}
               color={GUM_COLOR}
               side={THREE.DoubleSide}
               polygonOffset
@@ -304,9 +317,15 @@ function Jaw({ geo, parts, showTeeth, showGum, active, dragging, onMoveDrag, occ
               onPointerMove={visible ? moveHandler : undefined}
               userData={{ measure: true, part: p.name }} // Measurement can click on it
             >
-              <meshStandardMaterial
+              {/* <meshStandardMaterial */}
                 // color={occGeo ? "#ffffff" : gum ? GUM_COLOR : TEETH_COLOR}
-                   color={occGeo ? "#ffffff" : gum ? GUM_COLOR : p.name === selectedPart ? SELECTED_TOOTH_COLOR : TEETH_COLOR}
+                   {/* color={occGeo ? "#ffffff" : gum ? GUM_COLOR : p.name === selectedPart ? SELECTED_TOOTH_COLOR : TEETH_COLOR} */}
+                <meshStandardMaterial
+                key={fadeOthers && p.name !== selectedPart ? "fade" : "solid"} // Smoothing: all but the selected tooth are see-through
+                transparent={fadeOthers && p.name !== selectedPart}
+                opacity={fadeOthers && p.name !== selectedPart ? FADE_OPACITY : 1}
+                depthWrite={!(fadeOthers && p.name !== selectedPart)}
+                color={occGeo ? "#ffffff" : gum ? GUM_COLOR : p.name === selectedPart ? SELECTED_TOOTH_COLOR : TEETH_COLOR}
                 vertexColors={!!occGeo}
                 side={THREE.DoubleSide}
                 polygonOffset
@@ -1521,6 +1540,7 @@ export default function Viewer({
   // onCompassDragStart, // Compass: called when an arrow or ring is pressed (for Undo / Redo)
     onCompassDragStart, // Compass: called when an arrow or ring is pressed (for Undo / Redo)
     slice = null, // Occlusion Sliding: { data, cut } (OcclusionSlice.jsx); while on, only the cut teeth are drawn
+      sculpt = null, // Smoothing: { tool, size, strength, part, onSelect, onStrokeStart } while the panel is open
 
 }) {
   const modelRef = useRef();
@@ -1553,6 +1573,7 @@ export default function Viewer({
             showGum={segVisible.upperGum}
             occlusion={occlusion ? occlusion.upper : null}
             selectedPart={selectedPart}
+             fadeOthers={!!sculpt}
             active={showUpper}
             dragging={dragging}
             onMoveDrag={onMoveDrag}
@@ -1592,6 +1613,7 @@ export default function Viewer({
             showGum={segVisible.lowerGum}
             occlusion={occlusion ? occlusion.lower : null}
             selectedPart={selectedPart}
+            fadeOthers={!!sculpt}
             active={showLower}
             dragging={dragging}
             onMoveDrag={onMoveDrag}
@@ -1650,6 +1672,8 @@ export default function Viewer({
      
       {/* Compass: click a tooth on Final Position, then drag the arrows (slide) or rings (turn) */}
       <ToothPicker modelRef={modelRef} active={toothPicking} onPick={onToothPick} />
+            {/* Smoothing: click a tooth, then press and drag the brush circle on it (SmoothingTool.jsx) */}
+      <SmoothingTool modelRef={modelRef} sculpt={sculpt} />
       {/* {compass && <ToothCompass frame={compass} show={showCompass} onMove={onCompassMove} />}       */}
             {compass && <ToothCompass frame={compass} show={showCompass} onMove={onCompassMove} onDragStart={onCompassDragStart} />}
 

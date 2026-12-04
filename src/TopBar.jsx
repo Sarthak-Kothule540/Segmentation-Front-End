@@ -15532,6 +15532,8 @@ export default function TopBar({
   onToggleSymmetry,
     showLandmark,
   onToggleLandmark,
+    showSmoothing,
+  onToggleSmoothing,
   onStaging,
 
 }) {
@@ -16002,6 +16004,21 @@ const confirmFileDialog = () => {
   onMouseLeave={toolHoverOff}
 >
   Landmark
+</button>
+
+
+
+<button
+  data-bg={showSmoothing ? DONE_COLOR : "transparent"}
+  style={{
+    ...styles.toolButton,
+    background: showSmoothing ? DONE_COLOR : "transparent",
+  }}
+  onClick={onToggleSmoothing}
+  onMouseEnter={toolHoverOn}
+  onMouseLeave={toolHoverOff}
+>
+  Smoothing
 </button>
 
 
