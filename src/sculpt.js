@@ -24,8 +24,8 @@ export const SCULPT_LIMITS = {
 
 // the open gum edge of the crown is kept in place by Smooth, so the crown border does not shrink
 const KEEP_EDGE_FOR_SMOOTH = true;
-// Smooth: the step back out is this much bigger than the step in (stops the crown from shrinking)
-const TAUBIN_BACK = 1.06;
+// Smooth: small smoothing passes per frame while the mouse is held (more = stronger, flattens wider bumps)
+const SMOOTH_PASSES = 6;
 
 // ---------- neighbours of every vertex (made once per geometry) ----------
 const dataCache = new WeakMap();
@@ -160,11 +160,12 @@ export function sculptStamp(geo, center, normal, tool, size, strength) {
       p[3 * i + 2] += nz * w;
     }
   } else {
-    // Smooth: move each point toward the middle of its neighbours, then a slightly bigger step back out
-    // (Taubin smoothing): bumps and steps go away, but the round crown does not shrink
-    const amount = Math.min(0.6, Math.max(0, strength) * 0.25); // 2.0 -> half way per frame
+    // Smooth: move each point toward the middle of its direct neighbours, SMOOTH_PASSES times per frame.
+    // Many small passes spread out, so a wide bump made by Pull flattens too, not only fine roughness.
+    // (Earlier version: one pass with a step back out, which kept the crown round but left big bumps in place.)
+    const amount = Math.min(0.5, Math.max(0, strength) * 0.25); // Strength 2.00 -> half way each pass
     const target = new Float32Array(hit.length * 3);
-    const pass = (factor) => {
+    for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
       for (let k = 0; k < hit.length; k++) {
         const i = hit[k];
         const s = d.start[i], e = d.start[i + 1];
@@ -181,14 +182,12 @@ export function sculptStamp(geo, center, normal, tool, size, strength) {
         target[3 * k] = x / c; target[3 * k + 1] = y / c; target[3 * k + 2] = z / c;
       }
       for (let k = 0; k < hit.length; k++) {
-        const i = hit[k], a = factor * weight[k];
+        const i = hit[k], a = amount * weight[k];
         p[3 * i] += (target[3 * k] - p[3 * i]) * a;
         p[3 * i + 1] += (target[3 * k + 1] - p[3 * i + 1]) * a;
         p[3 * i + 2] += (target[3 * k + 2] - p[3 * i + 2]) * a;
       }
-    };
-    pass(amount);
-    pass(-amount * TAUBIN_BACK);
+    }
   }
 
   // vertices that sit at the same place follow their point
