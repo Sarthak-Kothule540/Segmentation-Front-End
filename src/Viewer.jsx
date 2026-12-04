@@ -1392,7 +1392,7 @@ function SymmetryOverlay({ overlay, show }) {
 // ---------------- Arch: the grey arch form curve along the outside of the teeth of one jaw (arch.js) ----------------
 // Hidden behind teeth like the teeth themselves; the mouse goes through it (tooth clicks still work).
 const ARCH_COLOR = "#8a8a8a";
-const ARCH_LINE_WIDTH = 2.5; // pixels
+const ARCH_LINE_WIDTH = 3; // pixels
 
 // arch: one jaw of computeArch ({ points: [Vector3] })
 function ArchLine({ arch, show }) {
