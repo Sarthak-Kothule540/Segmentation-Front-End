@@ -18,7 +18,7 @@ const JAW_COLOR = "#F7E0C5"; //  raw scan
 const GUM_COLOR = "#D47575"; // gum after Segment
 const TEETH_COLOR = "#EEDBD8"; // teeth after Segment
 const SELECTED_TOOTH_COLOR = "#F5D49A"; // Compass: the tooth that was clicked on Final Position
-const FADE_OPACITY = 1; // Smoothing: how see-through the other teeth and the gum are (0 = invisible, 1 = solid)
+const FADE_OPACITY = 0.6; // Smoothing: how see-through the other teeth and the gum are (0 = invisible, 1 = solid)
 const LINE_COLOR = "green"; // LAT spline
 const HANDLE_COLOR = "#4a5cff"; // editable points
 
@@ -317,14 +317,12 @@ const IDENTITY_MATRIX = new THREE.Matrix4(); // tooth not moved (all views excep
               onPointerMove={visible ? moveHandler : undefined}
               userData={{ measure: true, part: p.name }} // Measurement can click on it
             >
-              {/* <meshStandardMaterial */}
-                // color={occGeo ? "#ffffff" : gum ? GUM_COLOR : TEETH_COLOR}
-                   {/* color={occGeo ? "#ffffff" : gum ? GUM_COLOR : p.name === selectedPart ? SELECTED_TOOTH_COLOR : TEETH_COLOR} */}
-                <meshStandardMaterial
-                key={fadeOthers && p.name !== selectedPart ? "fade" : "solid"} // Smoothing: all but the selected tooth are see-through
-                transparent={fadeOthers && p.name !== selectedPart}
-                opacity={fadeOthers && p.name !== selectedPart ? FADE_OPACITY : 1}
-                depthWrite={!(fadeOthers && p.name !== selectedPart)}
+           
+                 <meshStandardMaterial
+                key={fadeOthers && selectedPart && p.name !== selectedPart ? "fade" : "solid"} // Smoothing: after a tooth is picked, the others are see-through
+                transparent={!!(fadeOthers && selectedPart && p.name !== selectedPart)}
+                opacity={fadeOthers && selectedPart && p.name !== selectedPart ? FADE_OPACITY : 1}
+                depthWrite={!(fadeOthers && selectedPart && p.name !== selectedPart)}
                 color={occGeo ? "#ffffff" : gum ? GUM_COLOR : p.name === selectedPart ? SELECTED_TOOTH_COLOR : TEETH_COLOR}
                 vertexColors={!!occGeo}
                 side={THREE.DoubleSide}
